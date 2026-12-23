@@ -1,60 +1,85 @@
-//! Onglet Éclairage Lightsync RGB (Mémoire interne & Effets dynamiques, 100% bilingue FR / EN).
+//! Onglet Éclairage Lightsync RGB (Mémoire interne & Effets dynamiques).
 use crate::{
-    state::{Lang, SharedState, default_led, hex_to_rgb, rgb_to_hex, t},
-    widgets::{ColorPicker, clear_box, color_dot},
+    colors::{hex_to_rgb, rgb_to_hex},
+    i18n::{Lang, tr, tr_fmt},
+    state::{SharedState, default_led},
+    widgets::{ColorPicker, clear_box, color_dot, radio_group, scale_row},
 };
-use g502_hub::effects;
+use g502_hub::{effects, model::Led};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
-const LIVE_EFFECTS: &[(&str, &str, &str, &str, &str)] = &[
-    (
-        "wave",
-        "Vague RVB",
-        "Color Wave",
-        "Dégradé arc-en-ciel fluide entre les deux zones",
-        "Smooth rainbow gradient across both zones",
-    ),
-    (
-        "dpi",
-        "Couleurs DPI",
-        "DPI Colors",
-        "Couleur dédiée pour chaque palier de sensibilité",
-        "Dedicated color per sensitivity stage",
-    ),
-    (
-        "screen",
-        "Écran",
-        "Screen Sampler",
-        "Échantillonnage en direct des couleurs de l'écran",
-        "Samples live colors from your display",
-    ),
-    (
-        "audio",
-        "Audio",
-        "Audio Visualizer",
-        "Réagit en direct au son et aux basses du système",
-        "Reacts live to system audio and bass",
-    ),
+const ONBOARD_EFFECTS: &[(u8, &str)] = &[
+    (0, "light.eff_off"),
+    (1, "light.eff_solid"),
+    (10, "light.eff_breathing"),
+    (3, "light.eff_cycle"),
 ];
 
-const SCREEN_AREAS: &[(&str, &str, &str)] = &[
-    ("screen", "Tout l'écran", "Whole screen"),
-    ("center", "Centre", "Center"),
-    ("top", "Haut", "Top"),
-    ("bottom", "Bas", "Bottom"),
-    ("left", "Gauche", "Left"),
-    ("right", "Droite", "Right"),
+const LIVE_EFFECTS: &[(&str, &str, &str)] = &[
+    ("wave", "light.live_wave", "light.live_wave_desc"),
+    ("dpi", "light.live_dpi", "light.live_dpi_desc"),
+    ("screen", "light.live_screen", "light.live_screen_desc"),
+    ("audio", "light.live_audio", "light.live_audio_desc"),
 ];
 
-const AUDIO_STYLES: &[(&str, &str, &str)] = &[
-    ("pulse", "Pulsation", "Pulse"),
-    ("spectrum", "Spectre", "Spectrum"),
-    ("rainbow", "Arc-en-ciel", "Rainbow"),
+const SCREEN_AREAS: &[(&str, &str)] = &[
+    ("screen", "light.area_screen"),
+    ("center", "light.area_center"),
+    ("top", "light.area_top"),
+    ("bottom", "light.area_bottom"),
+    ("left", "light.area_left"),
+    ("right", "light.area_right"),
 ];
+
+const AUDIO_STYLES: &[(&str, &str)] = &[
+    ("pulse", "light.audio_pulse"),
+    ("spectrum", "light.audio_spectrum"),
+    ("rainbow", "light.audio_rainbow"),
+];
+
+fn set_live_option(state: &SharedState, kind: &str, key: &str, val: Value, force: bool) {
+    let mut st = state.borrow_mut();
+    if !st.settings["live"].is_object() {
+        st.settings["live"] = json!({"on": true, "effect": kind, "options": {}});
+    }
+    if !st.settings["live"]["options"].is_object() {
+        st.settings["live"]["options"] = json!({});
+    }
+    if !st.settings["live"]["options"][kind].is_object() {
+        st.settings["live"]["options"][kind] = json!({});
+    }
+    st.settings["live"]["options"][kind][key] = val;
+    st.send_settings_throttled(force);
+}
+
+fn mutate_onboard_leds(state: &SharedState, update: impl Fn(&mut Led), force_preview: bool) {
+    let mut st = state.borrow_mut();
+    let (same_z, z) = (st.same_zones, st.light_zone.min(1));
+    let previews: Vec<(usize, Led)> = if let Some(p) = st.draft.as_mut() {
+        let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
+        for &tz in &targets {
+            if let Some(l) = p.leds.get_mut(tz) {
+                update(l);
+            }
+        }
+        targets
+            .iter()
+            .filter_map(|&tz| p.leds.get(tz).cloned().map(|l| (tz, l)))
+            .collect()
+    } else {
+        vec![]
+    };
+    if !previews.is_empty() {
+        for (tz, led) in previews {
+            st.preview_led_throttled(tz, led, force_preview);
+        }
+        st.mark_dirty();
+    }
+}
 
 pub struct LightingPage {
     pub root: gtk4::Box,
@@ -79,11 +104,8 @@ impl LightingPage {
         let Some(p) = st.draft.as_ref() else {
             return;
         };
-        let slot = st.slot;
-        let lang = st.lang;
-        let lmode = st.light_mode;
-        let zone = st.light_zone.min(1);
-        let same = st.same_zones;
+        let (slot, lang, lmode, zone, same) =
+            (st.slot, st.lang, st.light_mode, st.light_zone.min(1), st.same_zones);
         let led = p
             .leds
             .get(zone)
@@ -118,25 +140,13 @@ impl LightingPage {
         *self.last_sig.borrow_mut() = sig;
         clear_box(&self.root);
 
-        let mode_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        mode_bar.add_css_class("linked");
-        mode_bar.set_homogeneous(true);
-        let mut first_mode_btn: Option<gtk4::ToggleButton> = None;
-        for (idx, title) in [
-            (0usize, t(lang, "Mémoire interne", "Onboard Memory")),
-            (1, t(lang, "Effets dynamiques", "Live Effects")),
-        ] {
-            let b = gtk4::ToggleButton::with_label(title);
-            if let Some(ref g) = first_mode_btn {
-                b.set_group(Some(g));
-            } else {
-                first_mode_btn = Some(b.clone());
-            }
-            b.set_active(lmode == idx);
-            let s = state.clone();
-            let cb = on_change.clone();
-            b.connect_toggled(move |tb| {
-                if tb.is_active() {
+        let mode_bar = {
+            let (s, cb) = (state.clone(), on_change.clone());
+            radio_group(
+                &[tr(lang, "light.mode_onboard"), tr(lang, "light.mode_live")],
+                lmode,
+                true,
+                move |idx| {
                     let mut st = s.borrow_mut();
                     if st.light_mode != idx {
                         st.light_mode = idx;
@@ -152,10 +162,9 @@ impl LightingPage {
                         drop(st);
                         cb();
                     }
-                }
-            });
-            mode_bar.append(&b);
-        }
+                },
+            )
+        };
         self.root.append(&mode_bar);
 
         if lmode == 0 {
@@ -171,27 +180,18 @@ impl LightingPage {
         lang: Lang,
         zone: usize,
         same: bool,
-        led: g502_hub::model::Led,
+        led: Led,
         on_change: &Rc<dyn Fn()>,
     ) {
         let zone_grp = adw::PreferencesGroup::new();
-        zone_grp.set_title(t(lang, "Zones lumineuses", "Lighting Zones"));
+        zone_grp.set_title(tr(lang, "light.zones_title"));
 
         let sync_row = adw::SwitchRow::new();
-        sync_row.set_title(t(
-            lang,
-            "Synchroniser les deux zones",
-            "Sync both zones",
-        ));
-        sync_row.set_subtitle(t(
-            lang,
-            "Appliquer le même effet aux voyants DPI et au logo G",
-            "Apply the same effect to both DPI lights and G logo",
-        ));
+        sync_row.set_title(tr(lang, "light.sync_zones"));
+        sync_row.set_subtitle(tr(lang, "light.sync_zones_desc"));
         sync_row.set_active(same);
         {
-            let s = state.clone();
-            let cb = on_change.clone();
+            let (s, cb) = (state.clone(), on_change.clone());
             sync_row.connect_active_notify(move |sw| {
                 let val = sw.is_active();
                 let mut st = s.borrow_mut();
@@ -200,15 +200,16 @@ impl LightingPage {
                 }
                 st.same_zones = val;
                 let z = st.light_zone.min(1);
-                if val
-                    && let Some(p) = st.draft.as_mut()
-                    && p.leds.len() >= 2
-                {
-                    let src = p.leds[z].clone();
-                    p.leds[0] = src.clone();
-                    p.leds[1] = src.clone();
-                    st.preview_led_throttled(0, src.clone(), true);
-                    st.preview_led_throttled(1, src, true);
+                let src = st.draft.as_ref().and_then(|p| p.leds.get(z).cloned());
+                if val && let Some(src_led) = src {
+                    if let Some(p) = st.draft.as_mut()
+                        && p.leds.len() >= 2
+                    {
+                        p.leds[0] = src_led.clone();
+                        p.leds[1] = src_led.clone();
+                    }
+                    st.preview_led_throttled(0, src_led.clone(), true);
+                    st.preview_led_throttled(1, src_led, true);
                     st.mark_dirty();
                 }
                 drop(st);
@@ -218,138 +219,74 @@ impl LightingPage {
         zone_grp.add(&sync_row);
 
         if !same {
-            let zbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-            zbox.add_css_class("linked");
-            zbox.set_homogeneous(true);
-            zbox.set_margin_top(8);
-            let mut first_z: Option<gtk4::ToggleButton> = None;
-            for (z, name) in [
-                (0usize, t(lang, "Voyants DPI", "DPI Lights")),
-                (1, t(lang, "Logo G", "G Logo")),
-            ] {
-                let b = gtk4::ToggleButton::with_label(name);
-                if let Some(ref g) = first_z {
-                    b.set_group(Some(g));
-                } else {
-                    first_z = Some(b.clone());
-                }
-                b.set_active(zone == z);
-                let s = state.clone();
-                let cb = on_change.clone();
-                b.connect_toggled(move |tb| {
-                    if tb.is_active() && s.borrow().light_zone != z {
+            let (s, cb) = (state.clone(), on_change.clone());
+            let zbox = radio_group(
+                &[tr(lang, "mouse.zone_dpi"), tr(lang, "mouse.zone_logo")],
+                zone,
+                true,
+                move |z| {
+                    if s.borrow().light_zone != z {
                         s.borrow_mut().light_zone = z;
                         cb();
                     }
-                });
-                zbox.append(&b);
-            }
+                },
+            );
+            zbox.set_margin_top(8);
             zone_grp.add(&zbox);
         }
         self.root.append(&zone_grp);
 
         let eff_grp = adw::PreferencesGroup::new();
-        eff_grp.set_title(t(
-            lang,
-            "Effet enregistré dans la souris",
-            "Onboard Effect",
-        ));
-        let ebox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        ebox.add_css_class("linked");
-        ebox.set_homogeneous(true);
-        let mut first_eff: Option<gtk4::ToggleButton> = None;
-        for &(code, l_fr, l_en) in &[
-            (0u8, "Éteint", "Off"),
-            (1, "Fixe", "Solid"),
-            (10, "Respiration", "Breathing"),
-            (3, "Cycle", "Cycle"),
-        ] {
-            let b = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
-            if let Some(ref g) = first_eff {
-                b.set_group(Some(g));
-            } else {
-                first_eff = Some(b.clone());
-            }
-            b.set_active(led.effect == code);
-            let s = state.clone();
-            let cb = on_change.clone();
-            b.connect_toggled(move |tb| {
-                if !tb.is_active() {
-                    return;
-                }
-                let mut st = s.borrow_mut();
-                let same_z = st.same_zones;
-                let z = st.light_zone.min(1);
-                let cur_eff = st
-                    .draft
-                    .as_ref()
-                    .and_then(|p| p.leds.get(z))
-                    .map(|l| l.effect);
-                if cur_eff == Some(code) {
-                    return;
-                }
-                if st.settings["live"]["on"].as_bool().unwrap_or(false) {
-                    st.set_live_lighting(false, None);
-                }
-                let previews: Vec<(usize, g502_hub::model::Led)> =
-                    if let Some(p) = st.draft.as_mut() {
-                        let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                        for &t_z in &targets {
-                            if let Some(l) = p.leds.get_mut(t_z) {
-                                l.effect = code;
-                                if matches!(code, 1 | 10) && l.color == [0, 0, 0] {
-                                    l.color = [0, 184, 252];
-                                }
-                                if matches!(code, 3 | 10) && l.period_ms == 0 {
-                                    l.period_ms = 5000;
-                                }
-                                if l.intensity == 0 && matches!(code, 3 | 10) {
-                                    l.intensity = 100;
-                                }
-                            }
-                        }
-                        targets
-                            .iter()
-                            .filter_map(|&t_z| p.leds.get(t_z).cloned().map(|l| (t_z, l)))
-                            .collect()
-                    } else {
-                        vec![]
-                    };
-                if !previews.is_empty() {
-                    for (t_z, preview) in previews {
-                        st.preview_led_throttled(t_z, preview, true);
+        eff_grp.set_title(tr(lang, "light.onboard_effect"));
+        let eff_labels: Vec<&str> = ONBOARD_EFFECTS.iter().map(|&(_, k)| tr(lang, k)).collect();
+        let active_eff = ONBOARD_EFFECTS
+            .iter()
+            .position(|&(c, _)| c == led.effect)
+            .unwrap_or(1);
+        let ebox = {
+            let (s, cb) = (state.clone(), on_change.clone());
+            radio_group(&eff_labels, active_eff, true, move |i| {
+                let code = ONBOARD_EFFECTS[i].0;
+                {
+                    let mut st = s.borrow_mut();
+                    let z = st.light_zone.min(1);
+                    if st.draft.as_ref().and_then(|p| p.leds.get(z)).map(|l| l.effect)
+                        == Some(code)
+                    {
+                        return;
                     }
-                    st.mark_dirty();
+                    if st.settings["live"]["on"].as_bool().unwrap_or(false) {
+                        st.set_live_lighting(false, None);
+                    }
                 }
-                drop(st);
+                mutate_onboard_leds(
+                    &s,
+                    |l| {
+                        l.effect = code;
+                        if matches!(code, 1 | 10) && l.color == [0, 0, 0] {
+                            l.color = [0, 184, 252];
+                        }
+                        if matches!(code, 3 | 10) && l.period_ms == 0 {
+                            l.period_ms = 5000;
+                        }
+                        if matches!(code, 3 | 10) && l.intensity == 0 {
+                            l.intensity = 100;
+                        }
+                    },
+                    true,
+                );
                 cb();
-            });
-            ebox.append(&b);
-        }
+            })
+        };
         eff_grp.add(&ebox);
         self.root.append(&eff_grp);
 
         if matches!(led.effect, 1 | 10) {
             let col_grp = adw::PreferencesGroup::new();
-            col_grp.set_title(t(lang, "Couleur", "Color"));
-            let s = state.clone();
-            let cb = on_change.clone();
+            col_grp.set_title(tr(lang, "light.color"));
+            let (s, cb) = (state.clone(), on_change.clone());
             let picker = ColorPicker::new(led.color, move |rgb| {
-                let mut st = s.borrow_mut();
-                let same_z = st.same_zones;
-                let z = st.light_zone.min(1);
-                if let Some(p) = st.draft.as_mut() {
-                    let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                    for &t_z in &targets {
-                        if let Some(l) = p.leds.get_mut(t_z) {
-                            l.color = rgb;
-                        }
-                    }
-                    let preview = p.leds[z].clone();
-                    st.preview_led_throttled(z, preview, false);
-                    st.mark_dirty();
-                }
-                drop(st);
+                mutate_onboard_leds(&s, |l| l.color = rgb, false);
                 cb();
             });
             picker.set_rgb(led.color);
@@ -359,75 +296,41 @@ impl LightingPage {
 
         if matches!(led.effect, 3 | 10) {
             let tune_grp = adw::PreferencesGroup::new();
-            tune_grp.set_title(t(lang, "Réglages de l'animation", "Animation Settings"));
+            tune_grp.set_title(tr(lang, "light.anim_settings"));
 
-            let br_row = adw::ActionRow::new();
-            br_row.set_title(t(lang, "Luminosité", "Brightness"));
-            let br_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 5.0, 100.0, 1.0);
             let cur_int = if led.intensity == 0 {
                 100
             } else {
                 led.intensity
             };
-            br_scale.set_value(cur_int.max(5) as f64);
-            br_scale.set_size_request(155, -1);
-            br_scale.set_draw_value(true);
-            br_scale.set_valign(gtk4::Align::Center);
             {
                 let s = state.clone();
-                br_scale.connect_value_changed(move |sc| {
-                    let v = sc.value().round().clamp(5.0, 100.0) as u8;
-                    let mut st = s.borrow_mut();
-                    let same_z = st.same_zones;
-                    let z = st.light_zone.min(1);
-                    if let Some(p) = st.draft.as_mut() {
-                        let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                        for t_z in targets {
-                            if let Some(l) = p.leds.get_mut(t_z) {
-                                l.intensity = v;
-                            }
-                        }
-                        let preview = p.leds[z].clone();
-                        st.preview_led_throttled(z, preview, false);
-                        st.mark_dirty();
-                    }
-                });
+                tune_grp.add(&scale_row(
+                    tr(lang, "light.brightness"),
+                    None,
+                    cur_int.max(5) as f64,
+                    (5.0, 100.0, 1.0),
+                    true,
+                    move |v| {
+                        let b = v.round().clamp(5.0, 100.0) as u8;
+                        mutate_onboard_leds(&s, |l| l.intensity = b, false);
+                    },
+                ));
             }
-            br_row.add_suffix(&br_scale);
-            tune_grp.add(&br_row);
-
-            let sp_row = adw::ActionRow::new();
-            sp_row.set_title(t(lang, "Vitesse du cycle", "Cycle Speed"));
-            sp_row.set_subtitle(t(lang, "Durée en secondes", "Duration in seconds"));
-            let sp_scale =
-                gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 1.0, 20.0, 0.5);
-            sp_scale.set_value((led.period_ms as f64 / 1000.0).clamp(1.0, 20.0));
-            sp_scale.set_size_request(155, -1);
-            sp_scale.set_draw_value(true);
-            sp_scale.set_valign(gtk4::Align::Center);
             {
                 let s = state.clone();
-                sp_scale.connect_value_changed(move |sc| {
-                    let ms = (sc.value() * 1000.0).round().clamp(1000.0, 20000.0) as u16;
-                    let mut st = s.borrow_mut();
-                    let same_z = st.same_zones;
-                    let z = st.light_zone.min(1);
-                    if let Some(p) = st.draft.as_mut() {
-                        let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                        for t_z in targets {
-                            if let Some(l) = p.leds.get_mut(t_z) {
-                                l.period_ms = ms;
-                            }
-                        }
-                        let preview = p.leds[z].clone();
-                        st.preview_led_throttled(z, preview, false);
-                        st.mark_dirty();
-                    }
-                });
+                tune_grp.add(&scale_row(
+                    tr(lang, "light.cycle_speed"),
+                    Some(tr(lang, "light.duration_s")),
+                    (led.period_ms as f64 / 1000.0).clamp(1.0, 20.0),
+                    (1.0, 20.0, 0.5),
+                    true,
+                    move |v| {
+                        let ms = (v * 1000.0).round().clamp(1000.0, 20000.0) as u16;
+                        mutate_onboard_leds(&s, |l| l.period_ms = ms, false);
+                    },
+                ));
             }
-            sp_row.add_suffix(&sp_scale);
-            tune_grp.add(&sp_row);
-
             self.root.append(&tune_grp);
         }
     }
@@ -444,33 +347,25 @@ impl LightingPage {
         let defaults = effects::defaults();
 
         let grp = adw::PreferencesGroup::new();
-        grp.set_title(t(
-            lang,
-            "Effets temps réel (service g502-hubd)",
-            "Real-Time Effects (g502-hubd service)",
-        ));
-        grp.set_description(Some(t(
-            lang,
-            "Pilotés en direct sans écrire dans la mémoire flash. Pour les couleurs liées aux jeux/apps, utilisez l'onglet Jeux & Apps.",
-            "Driven live without writing to flash memory. For per-game/app lighting, use the Games & Apps tab.",
-        )));
+        grp.set_title(tr(lang, "light.live_title"));
+        grp.set_description(Some(tr(lang, "light.live_desc")));
 
         let grid = gtk4::Grid::new();
         grid.set_column_spacing(8);
         grid.set_row_spacing(8);
         grid.set_column_homogeneous(true);
 
-        for (i, &(code, t_fr, t_en, d_fr, d_en)) in LIVE_EFFECTS.iter().enumerate() {
+        for (i, &(code, title_key, desc_key)) in LIVE_EFFECTS.iter().enumerate() {
             let btn = gtk4::Button::new();
             btn.add_css_class("mode-card");
             if live_effect == code {
                 btn.add_css_class("mode-card-active");
             }
             let b = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
-            let title = gtk4::Label::new(Some(t(lang, t_fr, t_en)));
+            let title = gtk4::Label::new(Some(tr(lang, title_key)));
             title.set_xalign(0.0);
             title.add_css_class("heading");
-            let d = gtk4::Label::new(Some(t(lang, d_fr, d_en)));
+            let d = gtk4::Label::new(Some(tr(lang, desc_key)));
             d.set_xalign(0.0);
             d.set_wrap(true);
             d.add_css_class("caption");
@@ -479,8 +374,7 @@ impl LightingPage {
             b.append(&d);
             btn.set_child(Some(&b));
 
-            let s = state.clone();
-            let cb = on_change.clone();
+            let (s, cb) = (state.clone(), on_change.clone());
             btn.connect_clicked(move |_| {
                 s.borrow_mut().set_live_lighting(true, Some(code));
                 cb();
@@ -490,87 +384,59 @@ impl LightingPage {
         grp.add(&grid);
         self.root.append(&grp);
 
-        let opt_f64 = |kind: &str, key: &str, fallback: f64| -> f64 {
+        let opt_f64 = |kind: &str, key: &str, fb: f64| -> f64 {
             live_opts[kind][key]
                 .as_f64()
                 .or_else(|| defaults[kind][key].as_f64())
-                .unwrap_or(fallback)
+                .unwrap_or(fb)
         };
-        let opt_bool = |kind: &str, key: &str, fallback: bool| -> bool {
+        let opt_bool = |kind: &str, key: &str, fb: bool| -> bool {
             live_opts[kind][key]
                 .as_bool()
                 .or_else(|| defaults[kind][key].as_bool())
-                .unwrap_or(fallback)
+                .unwrap_or(fb)
         };
-        let opt_str = |kind: &str, key: &str, fallback: &str| -> String {
+        let opt_str = |kind: &str, key: &str, fb: &str| -> String {
             live_opts[kind][key]
                 .as_str()
                 .or_else(|| defaults[kind][key].as_str())
-                .unwrap_or(fallback)
+                .unwrap_or(fb)
                 .to_string()
-        };
-
-        let set_live_opt = |state: &SharedState, kind: &str, key: &str, val: Value, force: bool| {
-            let mut st = state.borrow_mut();
-            if !st.settings["live"].is_object() {
-                st.settings["live"] = json!({"on": true, "effect": kind, "options": {}});
-            }
-            if !st.settings["live"]["options"].is_object() {
-                st.settings["live"]["options"] = json!({});
-            }
-            if !st.settings["live"]["options"][kind].is_object() {
-                st.settings["live"]["options"][kind] = json!({});
-            }
-            st.settings["live"]["options"][kind][key] = val;
-            st.send_settings_throttled(force);
         };
 
         match live_effect {
             "wave" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title(t(lang, "Réglages Vague RVB", "Color Wave Settings"));
-
-                let period = opt_f64("wave", "period", 6.0);
-                let p_row = adw::ActionRow::new();
-                p_row.set_title(t(lang, "Durée du cycle (s)", "Cycle duration (s)"));
-                let p_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 1.0, 20.0, 0.5);
-                p_sc.set_value(period);
-                p_sc.set_size_request(150, -1);
-                p_sc.set_draw_value(true);
-                p_sc.set_valign(gtk4::Align::Center);
+                g.set_title(tr(lang, "light.wave_settings"));
                 {
                     let s = state.clone();
-                    p_sc.connect_value_changed(move |sc| {
-                        set_live_opt(&s, "wave", "period", json!(sc.value()), false);
-                    });
+                    g.add(&scale_row(
+                        tr(lang, "light.cycle_duration"),
+                        None,
+                        opt_f64("wave", "period", 6.0),
+                        (1.0, 20.0, 0.5),
+                        true,
+                        move |v| set_live_option(&s, "wave", "period", json!(v), false),
+                    ));
                 }
-                p_row.add_suffix(&p_sc);
-                g.add(&p_row);
-
-                let br = opt_f64("wave", "brightness", 1.0);
-                let b_row = adw::ActionRow::new();
-                b_row.set_title(t(lang, "Luminosité", "Brightness"));
-                let b_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.1, 1.0, 0.05);
-                b_sc.set_value(br);
-                b_sc.set_size_request(150, -1);
-                b_sc.set_draw_value(false);
-                b_sc.set_valign(gtk4::Align::Center);
                 {
                     let s = state.clone();
-                    b_sc.connect_value_changed(move |sc| {
-                        set_live_opt(&s, "wave", "brightness", json!(sc.value()), false);
-                    });
+                    g.add(&scale_row(
+                        tr(lang, "light.brightness"),
+                        None,
+                        opt_f64("wave", "brightness", 1.0),
+                        (0.1, 1.0, 0.05),
+                        false,
+                        move |v| set_live_option(&s, "wave", "brightness", json!(v), false),
+                    ));
                 }
-                b_row.add_suffix(&b_sc);
-                g.add(&b_row);
-
                 let rev = adw::SwitchRow::new();
-                rev.set_title(t(lang, "Inverser le sens", "Reverse direction"));
+                rev.set_title(tr(lang, "light.reverse"));
                 rev.set_active(opt_bool("wave", "reverse", false));
                 {
                     let s = state.clone();
                     rev.connect_active_notify(move |sw| {
-                        set_live_opt(&s, "wave", "reverse", json!(sw.is_active()), true);
+                        set_live_option(&s, "wave", "reverse", json!(sw.is_active()), true);
                     });
                 }
                 g.add(&rev);
@@ -578,15 +444,10 @@ impl LightingPage {
             }
             "dpi" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title(t(lang, "Couleur par palier DPI", "Color per DPI Stage"));
-                g.set_description(Some(t(
-                    lang,
-                    "Cliquez un palier pour choisir sa couleur associée.",
-                    "Click a stage to customize its color.",
-                )));
+                g.set_title(tr(lang, "light.dpi_colors_title"));
+                g.set_description(Some(tr(lang, "light.dpi_colors_desc")));
                 let default_colors = ["#ff2a2a", "#ffd400", "#3ddc84", "#14b4ff", "#a040ff"];
-                let count = dpi_levels.len().clamp(1, 5);
-                for i in 0..count {
+                for i in 0..dpi_levels.len().clamp(1, 5) {
                     let dpi_val = dpi_levels.get(i).copied().unwrap_or(800);
                     let hex = live_opts["dpi"]["colors"][i]
                         .as_str()
@@ -594,10 +455,10 @@ impl LightingPage {
                     let rgb = hex_to_rgb(hex).unwrap_or([0, 184, 252]);
 
                     let row = adw::ActionRow::new();
-                    row.set_title(&format!(
-                        "{} {} · {dpi_val} DPI",
-                        t(lang, "Palier", "Stage"),
-                        i + 1
+                    row.set_title(&tr_fmt(
+                        lang,
+                        "light.dpi_stage_row",
+                        &[("n", &(i + 1).to_string()), ("dpi", &dpi_val.to_string())],
                     ));
                     row.add_prefix(&color_dot(rgb, 14));
 
@@ -607,8 +468,7 @@ impl LightingPage {
                     mb.set_valign(gtk4::Align::Center);
 
                     let pop = gtk4::Popover::new();
-                    let s = state.clone();
-                    let mb_c = mb.clone();
+                    let (s, mb_c) = (state.clone(), mb.clone());
                     let picker = ColorPicker::new(rgb, move |c| {
                         let hx = rgb_to_hex(c);
                         mb_c.set_label(&hx.to_uppercase());
@@ -640,150 +500,109 @@ impl LightingPage {
             }
             "screen" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title(t(lang, "Échantillonnage d'écran", "Screen Sampler"));
+                g.set_title(tr(lang, "light.screen_title"));
 
                 let choose_row = adw::ActionRow::new();
-                choose_row.set_title(t(
-                    lang,
-                    "Source écran Wayland / PipeWire",
-                    "Wayland / PipeWire Screen Source",
-                ));
-                choose_row.set_subtitle(t(
-                    lang,
-                    "Choisir le moniteur ou la fenêtre à analyser",
-                    "Select which monitor or window to sample",
-                ));
-                let btn = gtk4::Button::with_label(t(lang, "Choisir…", "Choose…"));
+                choose_row.set_title(tr(lang, "light.screen_source"));
+                choose_row.set_subtitle(tr(lang, "light.screen_source_desc"));
+                let btn = gtk4::Button::with_label(tr(lang, "light.choose"));
                 btn.add_css_class("suggested-action");
                 btn.set_valign(gtk4::Align::Center);
                 {
                     let s = state.clone();
-                    btn.connect_clicked(move |_| {
-                        s.borrow().send("choose_screen", json!({}));
-                    });
+                    btn.connect_clicked(move |_| s.borrow().send("choose_screen", json!({})));
                 }
                 choose_row.add_suffix(&btn);
                 g.add(&choose_row);
 
                 let vivid = adw::SwitchRow::new();
-                vivid.set_title(t(lang, "Couleurs vives", "Vivid colors"));
-                vivid.set_subtitle(t(
-                    lang,
-                    "Met en valeur les teintes saturées de l'écran",
-                    "Emphasizes saturated highlights on screen",
-                ));
+                vivid.set_title(tr(lang, "light.vivid"));
+                vivid.set_subtitle(tr(lang, "light.vivid_desc"));
                 vivid.set_active(opt_bool("screen", "vivid", true));
                 {
                     let s = state.clone();
                     vivid.connect_active_notify(move |sw| {
-                        set_live_opt(&s, "screen", "vivid", json!(sw.is_active()), true);
+                        set_live_option(&s, "screen", "vivid", json!(sw.is_active()), true);
                     });
                 }
                 g.add(&vivid);
 
-                for &(key, l_fr, l_en, def) in &[
-                    ("dpi_area", "Zone Voyants DPI", "DPI Lights Area", "screen"),
-                    ("logo_area", "Zone Logo G", "G Logo Area", "center"),
+                for &(key, label_key, def) in &[
+                    ("dpi_area", "light.dpi_area", "screen"),
+                    ("logo_area", "light.logo_area", "center"),
                 ] {
                     let cur = opt_str("screen", key, def);
                     let row = adw::ActionRow::new();
-                    row.set_title(t(lang, l_fr, l_en));
-                    let labels: Vec<&str> = SCREEN_AREAS
-                        .iter()
-                        .map(|&(_, fr, en)| t(lang, fr, en))
-                        .collect();
+                    row.set_title(tr(lang, label_key));
+                    let labels: Vec<&str> = SCREEN_AREAS.iter().map(|&(_, k)| tr(lang, k)).collect();
                     let dd = gtk4::DropDown::from_strings(&labels);
                     dd.set_valign(gtk4::Align::Center);
                     let pos = SCREEN_AREAS
                         .iter()
-                        .position(|&(k, _, _)| k == cur)
+                        .position(|&(k, _)| k == cur)
                         .unwrap_or(0) as u32;
                     dd.set_selected(pos);
                     let s = state.clone();
                     dd.connect_selected_notify(move |d| {
-                        if let Some(&(k, _, _)) = SCREEN_AREAS.get(d.selected() as usize) {
-                            set_live_opt(&s, "screen", key, json!(k), true);
+                        if let Some(&(k, _)) = SCREEN_AREAS.get(d.selected() as usize) {
+                            set_live_option(&s, "screen", key, json!(k), true);
                         }
                     });
                     row.add_suffix(&dd);
                     g.add(&row);
                 }
 
-                let sm = opt_f64("screen", "smoothing", 0.6);
-                let sm_row = adw::ActionRow::new();
-                sm_row.set_title(t(lang, "Lissage des transitions", "Transition smoothing"));
-                let sm_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 0.95, 0.05);
-                sm_sc.set_value(sm);
-                sm_sc.set_size_request(145, -1);
-                sm_sc.set_draw_value(false);
-                sm_sc.set_valign(gtk4::Align::Center);
                 {
                     let s = state.clone();
-                    sm_sc.connect_value_changed(move |sc| {
-                        set_live_opt(&s, "screen", "smoothing", json!(sc.value()), false);
-                    });
+                    g.add(&scale_row(
+                        tr(lang, "light.smoothing"),
+                        None,
+                        opt_f64("screen", "smoothing", 0.6),
+                        (0.0, 0.95, 0.05),
+                        false,
+                        move |v| set_live_option(&s, "screen", "smoothing", json!(v), false),
+                    ));
                 }
-                sm_row.add_suffix(&sm_sc);
-                g.add(&sm_row);
-
                 self.root.append(&g);
             }
             "audio" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title(t(lang, "Visualiseur audio", "Audio Visualizer"));
+                g.set_title(tr(lang, "light.audio_title"));
 
                 let style_cur = opt_str("audio", "style", "pulse");
-                let sbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-                sbox.add_css_class("linked");
-                sbox.set_homogeneous(true);
-                let mut first_st: Option<gtk4::ToggleButton> = None;
-                for &(code, l_fr, l_en) in AUDIO_STYLES {
-                    let b = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
-                    if let Some(ref gr) = first_st {
-                        b.set_group(Some(gr));
-                    } else {
-                        first_st = Some(b.clone());
-                    }
-                    b.set_active(style_cur == code);
-                    let s = state.clone();
-                    let cb = on_change.clone();
-                    b.connect_toggled(move |tb| {
-                        if tb.is_active() {
-                            set_live_opt(&s, "audio", "style", json!(code), true);
-                            cb();
-                        }
-                    });
-                    sbox.append(&b);
+                let labels: Vec<&str> = AUDIO_STYLES.iter().map(|&(_, k)| tr(lang, k)).collect();
+                let active_st = AUDIO_STYLES
+                    .iter()
+                    .position(|&(k, _)| k == style_cur)
+                    .unwrap_or(0);
+                {
+                    let (s, cb) = (state.clone(), on_change.clone());
+                    g.add(&radio_group(&labels, active_st, true, move |i| {
+                        set_live_option(&s, "audio", "style", json!(AUDIO_STYLES[i].0), true);
+                        cb();
+                    }));
                 }
-                g.add(&sbox);
-
-                let sens = opt_f64("audio", "sensitivity", 1.0);
-                let se_row = adw::ActionRow::new();
-                se_row.set_title(t(lang, "Sensibilité", "Sensitivity"));
-                let se_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.3, 2.5, 0.1);
-                se_sc.set_value(sens);
-                se_sc.set_size_request(150, -1);
-                se_sc.set_draw_value(true);
-                se_sc.set_valign(gtk4::Align::Center);
                 {
                     let s = state.clone();
-                    se_sc.connect_value_changed(move |sc| {
-                        set_live_opt(&s, "audio", "sensitivity", json!(sc.value()), false);
-                    });
+                    g.add(&scale_row(
+                        tr(lang, "light.sensitivity"),
+                        None,
+                        opt_f64("audio", "sensitivity", 1.0),
+                        (0.3, 2.5, 0.1),
+                        true,
+                        move |v| set_live_option(&s, "audio", "sensitivity", json!(v), false),
+                    ));
                 }
-                se_row.add_suffix(&se_sc);
-                g.add(&se_row);
-
                 self.root.append(&g);
 
                 if style_cur == "pulse" {
-                    let hex = opt_str("audio", "color", "#14b4ff");
-                    let rgb = hex_to_rgb(&hex).unwrap_or([0, 184, 252]);
+                    let rgb = hex_to_rgb(&opt_str("audio", "color", "#14b4ff"))
+                        .unwrap_or([0, 184, 252]);
                     let col_grp = adw::PreferencesGroup::new();
-                    col_grp.set_title(t(lang, "Couleur de pulsation", "Pulse Color"));
+                    col_grp.set_title(tr(lang, "light.pulse_color"));
                     let s = state.clone();
                     let picker = ColorPicker::new(rgb, move |c| {
-                        set_live_opt(&s, "audio", "color", json!(rgb_to_hex(c)), false);
+                        set_live_option(&s, "audio", "color", json!(rgb_to_hex(c)), false);
                     });
                     col_grp.add(&picker.root);
                     self.root.append(&col_grp);

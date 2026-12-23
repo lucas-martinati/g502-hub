@@ -1,5 +1,9 @@
 //! Dialogues natifs libadwaita : Préférences (Langue Auto/FR/EN, Permissions, Ponts, MAJ) & À propos.
-use crate::state::{Lang, LangPref, SharedState, detect_system_lang, t};
+use crate::{
+    i18n::{Lang, LangPref, detect_system_lang, tr, tr_fmt},
+    state::SharedState,
+    widgets::radio_group,
+};
 use g502_hub::desktop;
 use gtk4::prelude::*;
 use libadwaita as adw;
@@ -19,96 +23,100 @@ pub fn present_preferences(
     };
 
     let dialog = adw::PreferencesDialog::new();
-    dialog.set_title(t(lang, "Paramètres", "Preferences"));
+    dialog.set_title(tr(lang, "settings.title"));
     dialog.set_content_width(660);
     dialog.set_content_height(620);
 
-    // ── Page 1 : Général & Matériel ──
-    let page_gen = adw::PreferencesPage::new();
-    page_gen.set_title(t(lang, "Général", "General"));
-    page_gen.set_icon_name(Some("emblem-system-symbolic"));
+    dialog.add(&build_general_page(
+        lang,
+        lang_pref,
+        state,
+        parent,
+        &dialog,
+        on_change,
+        restart_fn,
+    ));
+    dialog.add(&build_integrations_page(lang, state));
+    dialog.present(Some(parent));
+}
+
+fn build_general_page(
+    lang: Lang,
+    lang_pref: LangPref,
+    state: &SharedState,
+    parent: &adw::ApplicationWindow,
+    dialog: &adw::PreferencesDialog,
+    on_change: &Rc<dyn Fn()>,
+    restart_fn: &Rc<dyn Fn(PathBuf, bool)>,
+) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    page.set_title(tr(lang, "settings.general"));
+    page.set_icon_name(Some("emblem-system-symbolic"));
 
     let grp_app = adw::PreferencesGroup::new();
-    grp_app.set_title(t(lang, "Application & Souris", "Application & Mouse"));
+    grp_app.set_title(tr(lang, "settings.app_mouse"));
 
-    // ── Langue : Auto (détection système) / Français / English ──
-    let sys_name = match detect_system_lang() {
-        Lang::Fr => "Français",
-        Lang::En => "English",
-    };
+    // Langue : Auto (détection système) / Français / English
+    let sys_name = detect_system_lang().native_name();
     let lang_row = adw::ActionRow::new();
-    lang_row.set_title(t(lang, "Langue de l'interface", "Interface Language"));
-    lang_row.set_subtitle(&match lang {
-        Lang::Fr => format!("Automatique détecte la langue du système ({sys_name})"),
-        Lang::En => format!("Automatic follows your system language ({sys_name})"),
-    });
+    lang_row.set_title(tr(lang, "settings.language"));
+    lang_row.set_subtitle(&tr_fmt(lang, "settings.language_desc", &[("sys", sys_name)]));
 
-    let lang_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-    lang_box.add_css_class("linked");
-    lang_box.set_valign(gtk4::Align::Center);
-
-    let mut first_lb: Option<gtk4::ToggleButton> = None;
-    for (pref, label) in [
-        (LangPref::Auto, t(lang, "Auto", "Auto")),
-        (LangPref::Fr, "Français"),
-        (LangPref::En, "English"),
-    ] {
-        let b = gtk4::ToggleButton::with_label(label);
-        if let Some(ref g) = first_lb {
-            b.set_group(Some(g));
-        } else {
-            first_lb = Some(b.clone());
+    let active_lang_idx = LangPref::ALL
+        .iter()
+        .position(|&p| p == lang_pref)
+        .unwrap_or(0);
+    let lang_labels: Vec<&str> = LangPref::ALL
+        .iter()
+        .map(|&p| match p {
+            LangPref::Auto => tr(lang, "settings.auto"),
+            LangPref::Fr => Lang::Fr.native_name(),
+            LangPref::En => Lang::En.native_name(),
+        })
+        .collect();
+    let (s, cb, dlg, par, rf) = (
+        state.clone(),
+        on_change.clone(),
+        dialog.clone(),
+        parent.clone(),
+        restart_fn.clone(),
+    );
+    let lang_box = radio_group(&lang_labels, active_lang_idx, false, move |i| {
+        let pref = LangPref::ALL[i];
+        if s.borrow().lang_pref != pref {
+            s.borrow_mut().set_lang_pref(pref);
+            cb();
+            dlg.close();
+            present_preferences(&s, &par, &cb, &rf);
         }
-        b.set_active(lang_pref == pref);
-        let s = state.clone();
-        let cb = on_change.clone();
-        let dlg = dialog.clone();
-        let par = parent.clone();
-        let rf = restart_fn.clone();
-        b.connect_toggled(move |tb| {
-            if tb.is_active() && s.borrow().lang_pref != pref {
-                s.borrow_mut().set_lang_pref(pref);
-                cb();
-                // Rouvre le dialogue dans la nouvelle langue pour un rafraîchissement complet instantané
-                dlg.close();
-                present_preferences(&s, &par, &cb, &rf);
-            }
-        });
-        lang_box.append(&b);
-    }
+    });
+    lang_box.set_valign(gtk4::Align::Center);
     lang_row.add_suffix(&lang_box);
     grp_app.add(&lang_row);
 
     // Photo produit G502 HERO
     let photo_exists = desktop::photo_path().is_file();
     let photo_row = adw::ActionRow::new();
-    photo_row.set_title(t(
+    photo_row.set_title(tr(lang, "settings.photo_title"));
+    photo_row.set_subtitle(tr(
         lang,
-        "Photo produit Logitech G502 HERO",
-        "Logitech G502 HERO Product Photo",
+        if photo_exists {
+            "settings.photo_cached"
+        } else {
+            "settings.photo_missing"
+        },
     ));
-    photo_row.set_subtitle(if photo_exists {
-        t(
-            lang,
-            "Image haute définition en cache local",
-            "High-resolution image cached locally",
-        )
-    } else {
-        t(
-            lang,
-            "Non téléchargée — cliquez pour la récupérer depuis Logitech",
-            "Not downloaded — click to fetch from Logitech",
-        )
-    });
-    let photo_btn = gtk4::Button::with_label(if photo_exists {
-        t(lang, "Retélécharger", "Re-download")
-    } else {
-        t(lang, "Télécharger", "Download")
-    });
+    let photo_btn = gtk4::Button::with_label(tr(
+        lang,
+        if photo_exists {
+            "settings.photo_redownload"
+        } else {
+            "settings.photo_download"
+        },
+    ));
     photo_btn.set_valign(gtk4::Align::Center);
     {
-        let s = state.clone();
-        let cb = on_change.clone();
+        let (s, cb) = (state.clone(), on_change.clone());
         photo_btn.connect_clicked(move |_| {
             s.borrow_mut().trigger_photo_download();
             cb();
@@ -120,40 +128,29 @@ pub fn present_preferences(
     // Permissions udev
     let udev_status = desktop::access_status();
     let udev_row = adw::ActionRow::new();
-    udev_row.set_title(t(
+    udev_row.set_title(tr(lang, "settings.udev_title"));
+    udev_row.set_subtitle(tr(
         lang,
-        "Permissions matériel (udev / uinput)",
-        "Hardware Permissions (udev / uinput)",
+        match udev_status {
+            "current" => "settings.udev_ok",
+            "old" => "settings.udev_old",
+            _ => "settings.udev_missing",
+        },
     ));
-    udev_row.set_subtitle(match udev_status {
-        "current" => t(
-            lang,
-            "Règles udev à jour — accès souris et macros clavier actif",
-            "udev rules up to date — mouse and keyboard macro access active",
-        ),
-        "old" => t(
-            lang,
-            "Ancienne règle détectée — mise à jour recommandée",
-            "Older udev rule detected — update recommended",
-        ),
-        _ => t(
-            lang,
-            "Règle udev manquante — requise pour écrire dans la souris sans root",
-            "Missing udev rule — required to write to the mouse without root",
-        ),
-    });
-    let udev_btn = gtk4::Button::with_label(if udev_status == "current" {
-        t(lang, "Réinstaller", "Reinstall")
-    } else {
-        t(lang, "Installer les règles…", "Install rules…")
-    });
+    let udev_btn = gtk4::Button::with_label(tr(
+        lang,
+        if udev_status == "current" {
+            "settings.reinstall"
+        } else {
+            "settings.install_rules"
+        },
+    ));
     if udev_status != "current" {
         udev_btn.add_css_class("suggested-action");
     }
     udev_btn.set_valign(gtk4::Align::Center);
     {
-        let s = state.clone();
-        let cb = on_change.clone();
+        let (s, cb) = (state.clone(), on_change.clone());
         udev_btn.connect_clicked(move |_| {
             s.borrow_mut().trigger_fix_access();
             cb();
@@ -164,97 +161,87 @@ pub fn present_preferences(
 
     // Rafraîchir détection USB
     let ref_row = adw::ActionRow::new();
-    ref_row.set_title(t(lang, "Détection du périphérique", "Device Detection"));
-    ref_row.set_subtitle(t(
-        lang,
-        "Relance une lecture complète de la G502 HERO via le service",
-        "Reloads full G502 HERO memory state from the background service",
-    ));
-    let ref_btn = gtk4::Button::with_label(t(lang, "Actualiser", "Refresh"));
+    ref_row.set_title(tr(lang, "settings.detect_title"));
+    ref_row.set_subtitle(tr(lang, "settings.detect_desc"));
+    let ref_btn = gtk4::Button::with_label(tr(lang, "settings.refresh"));
     ref_btn.set_valign(gtk4::Align::Center);
     {
-        let s = state.clone();
-        let cb = on_change.clone();
+        let (s, cb) = (state.clone(), on_change.clone());
         ref_btn.connect_clicked(move |_| {
             let mut st = s.borrow_mut();
             let l = st.lang;
             st.send("refresh", json!({}));
-            st.notify(
-                "info",
-                t(
-                    l,
-                    "Lecture de la souris relancée",
-                    "Reloading mouse configuration",
-                ),
-            );
+            st.notify("info", tr(l, "settings.refresh_toast"));
             drop(st);
             cb();
         });
     }
     ref_row.add_suffix(&ref_btn);
     grp_app.add(&ref_row);
-    page_gen.add(&grp_app);
+    page.add(&grp_app);
 
     // Mises à jour
     let grp_upd = adw::PreferencesGroup::new();
-    grp_upd.set_title(t(lang, "Mises à jour", "Updates"));
-    let (service_ahead, service_ver, upd_info) = {
+    grp_upd.set_title(tr(lang, "settings.updates"));
+    let (service_ahead, service_ver, upd_info, upd_progress) = {
         let st = state.borrow();
         (
             st.service_ahead(),
             st.snap.service_version.clone(),
             st.effective_update(),
+            st.update_progress.clone(),
         )
     };
 
     let upd_row = adw::ActionRow::new();
     upd_row.set_title(&format!("G502 Hub v{}", env!("CARGO_PKG_VERSION")));
-    if service_ahead {
-        upd_row.set_subtitle(&match lang {
-            Lang::Fr => format!(
-                "Le service tourne déjà en v{service_ver} — redémarrez l'interface."
-            ),
-            Lang::En => format!("Service is already running v{service_ver} — restart the app."),
-        });
-        let rst = gtk4::Button::with_label(t(lang, "Redémarrer", "Restart"));
+    if let Some(prog) = upd_progress {
+        let sub = if prog.detail.is_empty() {
+            tr(lang, "status.downloading")
+        } else {
+            &prog.detail
+        };
+        upd_row.set_subtitle(sub);
+        let bar = gtk4::ProgressBar::new();
+        bar.set_fraction(prog.fraction.clamp(0.0, 1.0));
+        bar.set_size_request(140, -1);
+        bar.set_valign(gtk4::Align::Center);
+        upd_row.add_suffix(&bar);
+    } else if service_ahead {
+        upd_row.set_subtitle(&tr_fmt(
+            lang,
+            "settings.service_ahead",
+            &[("ver", &service_ver)],
+        ));
+        let rst = gtk4::Button::with_label(tr(lang, "settings.restart"));
         rst.add_css_class("suggested-action");
         rst.set_valign(gtk4::Align::Center);
-        let rf = restart_fn.clone();
-        let dlg = dialog.clone();
+        let (rf, dlg) = (restart_fn.clone(), dialog.clone());
         rst.connect_clicked(move |_| {
             dlg.close();
             rf(g502_hub::updater::install_bin_dir().join("g502-hub"), false);
         });
         upd_row.add_suffix(&rst);
     } else if let Some(info) = upd_info {
-        upd_row.set_subtitle(&match lang {
-            Lang::Fr => format!("Version {} disponible", info.latest_version),
-            Lang::En => format!("Version {} available", info.latest_version),
-        });
-        let inst = gtk4::Button::with_label(t(
+        upd_row.set_subtitle(&tr_fmt(
             lang,
-            "Installer la mise à jour",
-            "Install update",
+            "status.update_available",
+            &[("ver", &info.latest_version)],
         ));
+        let inst = gtk4::Button::with_label(tr(lang, "settings.install_update"));
         inst.add_css_class("suggested-action");
         inst.set_valign(gtk4::Align::Center);
-        let s = state.clone();
-        let cb = on_change.clone();
+        let (s, cb) = (state.clone(), on_change.clone());
         inst.connect_clicked(move |_| {
             s.borrow_mut().trigger_install_update(info.clone());
             cb();
         });
         upd_row.add_suffix(&inst);
     } else {
-        upd_row.set_subtitle(t(
-            lang,
-            "Vérifiez si une nouvelle version est publiée sur GitHub",
-            "Check GitHub Releases for a newer version",
-        ));
-        let chk = gtk4::Button::with_label(t(lang, "Vérifier", "Check"));
+        upd_row.set_subtitle(tr(lang, "settings.check_desc"));
+        let chk = gtk4::Button::with_label(tr(lang, "settings.check"));
         chk.set_valign(gtk4::Align::Center);
-        let s = state.clone();
-        let cb = on_change.clone();
+        let (s, cb) = (state.clone(), on_change.clone());
         chk.connect_clicked(move |_| {
             let mut st = s.borrow_mut();
             st.update_checking = true;
@@ -265,13 +252,14 @@ pub fn present_preferences(
         upd_row.add_suffix(&chk);
     }
     grp_upd.add(&upd_row);
-    page_gen.add(&grp_upd);
-    dialog.add(&page_gen);
+    page.add(&grp_upd);
+    page
+}
 
-    // ── Page 2 : Intégrations Jeux (GSI / LED Bridge) ──
-    let page_int = adw::PreferencesPage::new();
-    page_int.set_title(t(lang, "Intégrations", "Integrations"));
-    page_int.set_icon_name(Some("applications-games-symbolic"));
+fn build_integrations_page(lang: Lang, state: &SharedState) -> adw::PreferencesPage {
+    let page = adw::PreferencesPage::new();
+    page.set_title(tr(lang, "settings.integrations"));
+    page.set_icon_name(Some("applications-games-symbolic"));
 
     let (gsi, prefixes) = {
         let st = state.borrow();
@@ -280,28 +268,26 @@ pub fn present_preferences(
 
     let grp_gsi = adw::PreferencesGroup::new();
     grp_gsi.set_title("Game State Integration (CS2 / Dota 2)");
-    grp_gsi.set_description(Some(t(
-        lang,
-        "Permet à l'éclairage Lightsync de réagir aux événements en jeu (vie, bombe, victoire…).",
-        "Lets Lightsync react to live in-game events (health, bomb, round win…).",
-    )));
+    grp_gsi.set_description(Some(tr(lang, "settings.gsi_desc")));
     let gsi_row = adw::ActionRow::new();
     let gsi_installed = gsi["installed"].as_bool().unwrap_or(false);
-    gsi_row.set_title(t(lang, "Fichiers GSI Steam", "Steam GSI Config Files"));
-    gsi_row.set_subtitle(if gsi_installed {
-        t(
-            lang,
-            "Installé dans les dossiers de configuration détectés",
-            "Installed in detected game config folders",
-        )
-    } else {
-        t(lang, "Non installé", "Not installed")
-    });
-    let gsi_btn = gtk4::Button::with_label(if gsi_installed {
-        t(lang, "Retirer", "Remove")
-    } else {
-        t(lang, "Installer", "Install")
-    });
+    gsi_row.set_title(tr(lang, "settings.gsi_files"));
+    gsi_row.set_subtitle(tr(
+        lang,
+        if gsi_installed {
+            "settings.gsi_installed"
+        } else {
+            "settings.not_installed"
+        },
+    ));
+    let gsi_btn = gtk4::Button::with_label(tr(
+        lang,
+        if gsi_installed {
+            "settings.remove"
+        } else {
+            "settings.install"
+        },
+    ));
     gsi_btn.set_valign(gtk4::Align::Center);
     {
         let s = state.clone();
@@ -318,51 +304,41 @@ pub fn present_preferences(
     }
     gsi_row.add_suffix(&gsi_btn);
     grp_gsi.add(&gsi_row);
-    page_int.add(&grp_gsi);
+    page.add(&grp_gsi);
 
     let grp_br = adw::PreferencesGroup::new();
-    grp_br.set_title(t(
-        lang,
-        "Pont Logitech LED SDK (Proton / Wine)",
-        "Logitech LED SDK Bridge (Proton / Wine)",
-    ));
-    grp_br.set_description(Some(t(
-        lang,
-        "Relaye les effets RGB des jeux Windows exécutés via Steam Proton vers la G502.",
-        "Forwards RGB effects from Windows games running in Steam Proton to your G502.",
-    )));
+    grp_br.set_title(tr(lang, "settings.bridge_title"));
+    grp_br.set_description(Some(tr(lang, "settings.bridge_desc")));
     if prefixes.is_empty() {
         let empty = adw::ActionRow::new();
-        empty.set_title(t(
-            lang,
-            "Aucun préfixe Proton détecté",
-            "No Proton prefixes detected",
-        ));
-        empty.set_subtitle(t(
-            lang,
-            "Lancez un jeu Steam Proton au moins une fois pour le voir ici.",
-            "Launch a Steam Proton game at least once to see it here.",
-        ));
+        empty.set_title(tr(lang, "settings.no_proton"));
+        empty.set_subtitle(tr(lang, "settings.no_proton_desc"));
         grp_br.add(&empty);
     } else {
         for p in prefixes.iter().take(12) {
             let name = p["name"]
                 .as_str()
-                .unwrap_or(t(lang, "Jeu Proton", "Proton Game"));
+                .unwrap_or(tr(lang, "settings.proton_game"));
             let path = p["path"].as_str().unwrap_or("").to_string();
             let inst = p["installed"].as_bool().unwrap_or(false);
             let row = adw::ActionRow::new();
             row.set_title(name);
-            row.set_subtitle(if inst {
-                t(lang, "Pont actif", "Bridge active")
-            } else {
-                t(lang, "Non installé", "Not installed")
-            });
-            let b = gtk4::Button::with_label(if inst {
-                t(lang, "Retirer", "Remove")
-            } else {
-                t(lang, "Installer", "Install")
-            });
+            row.set_subtitle(tr(
+                lang,
+                if inst {
+                    "settings.bridge_active"
+                } else {
+                    "settings.not_installed"
+                },
+            ));
+            let b = gtk4::Button::with_label(tr(
+                lang,
+                if inst {
+                    "settings.remove"
+                } else {
+                    "settings.install"
+                },
+            ));
             b.set_valign(gtk4::Align::Center);
             let s = state.clone();
             b.connect_clicked(move |_| {
@@ -379,22 +355,16 @@ pub fn present_preferences(
             grp_br.add(&row);
         }
     }
-    page_int.add(&grp_br);
-    dialog.add(&page_int);
-
-    dialog.present(Some(parent));
+    page.add(&grp_br);
+    page
 }
 
 pub fn present_about(parent: &adw::ApplicationWindow, lang: Lang) {
     let about = adw::AboutDialog::new();
-    about.set_application_name("G502 Hub");
+    about.set_application_name(tr(lang, "app.title"));
     about.set_version(env!("CARGO_PKG_VERSION"));
     about.set_developer_name("Lucas Martinati");
-    about.set_comments(t(
-        lang,
-        "Studio natif Rust + GTK4 / libadwaita pour la souris Logitech G502 HERO sous Linux.",
-        "Native Rust + GTK4 / libadwaita studio for the Logitech G502 HERO on Linux.",
-    ));
+    about.set_comments(tr(lang, "app.about_comments"));
     about.set_application_icon("io.github.lucas_martinati.G502Hub");
     about.set_license_type(gtk4::License::Gpl30);
     about.set_debug_info(&desktop::session_info().join("\n"));

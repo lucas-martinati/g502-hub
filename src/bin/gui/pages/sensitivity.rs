@@ -1,13 +1,16 @@
-//! Onglet Sensibilité (DPI) & Taux de rapport (libadwaita + piste losanges G HUB, bilingue FR / EN).
+//! Onglet Sensibilité (DPI) & Taux de rapport.
 use crate::{
-    state::{SharedState, t},
-    widgets::{DpiTrack, clear_box},
+    i18n::{tr, tr_fmt},
+    state::SharedState,
+    widgets::{DpiTrack, clear_box, icon_button, radio_group},
 };
 use g502_hub::parity;
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
 use std::{cell::RefCell, rc::Rc};
+
+const POLLING_RATES: &[(u8, &str)] = &[(8, "125 Hz"), (4, "250 Hz"), (2, "500 Hz"), (1, "1000 Hz")];
 
 pub struct SensitivityPage {
     pub root: gtk4::Box,
@@ -35,11 +38,11 @@ impl SensitivityPage {
         legend.set_margin_start(14);
         legend.set_margin_end(14);
         legend.set_margin_top(10);
-        let legend_title = gtk4::Label::new(Some("Paliers DPI"));
+        let legend_title = gtk4::Label::new(None);
         legend_title.add_css_class("heading");
         legend_title.set_hexpand(true);
         legend_title.set_xalign(0.0);
-        let legend_def = gtk4::Label::new(Some("◆ Défaut"));
+        let legend_def = gtk4::Label::new(None);
         legend_def.add_css_class("pill-badge");
         legend_def.add_css_class("pill-cyan");
         let l_shf = gtk4::Label::new(Some("◆ Shift"));
@@ -72,13 +75,15 @@ impl SensitivityPage {
         let Some(p) = st.draft.as_ref() else {
             return;
         };
-        let lang = st.lang;
-        let range = st.dpi_range();
-        let active = st.dpi_after_write.unwrap_or(st.snap.dpi_index);
-        let dpis = p.dpi;
-        let def_idx = p.default_dpi as usize;
-        let shf_idx = p.shift_dpi as usize;
-        let rate_ms = p.rate_ms;
+        let (lang, range, active, dpis, def_idx, shf_idx, rate_ms) = (
+            st.lang,
+            st.dpi_range(),
+            st.dpi_after_write.unwrap_or(st.snap.dpi_index),
+            p.dpi,
+            p.default_dpi as usize,
+            p.shift_dpi as usize,
+            p.rate_ms,
+        );
         let sig = format!(
             "{:?}|{:?}|{active}|{def_idx}|{shf_idx}|{rate_ms}|{:?}",
             lang, dpis, range
@@ -89,10 +94,8 @@ impl SensitivityPage {
             return;
         }
         *self.last_sig.borrow_mut() = sig;
-        self.legend_title
-            .set_text(t(lang, "Paliers DPI", "DPI Stages"));
-        self.legend_def
-            .set_text(t(lang, "◆ Défaut", "◆ Default"));
+        self.legend_title.set_text(tr(lang, "sens.stages_title"));
+        self.legend_def.set_text(tr(lang, "sens.default_badge"));
         clear_box(&self.body);
 
         let enabled: Vec<(usize, u16)> = dpis
@@ -102,20 +105,14 @@ impl SensitivityPage {
             .filter(|&(_, v)| v > 0 && v < 65535)
             .collect();
 
-        // ── Liste des paliers actifs ──
         let stages_grp = adw::PreferencesGroup::new();
-        stages_grp.set_title(t(lang, "Niveaux de sensibilité", "DPI Sensitivity Levels"));
-        stages_grp.set_description(Some(t(
-            lang,
-            "Glissez un losange ci-dessus ou ajustez chaque palier avec précision.",
-            "Drag a diamond above or fine-tune each DPI stage below.",
-        )));
+        stages_grp.set_title(tr(lang, "sens.levels_title"));
+        stages_grp.set_description(Some(tr(lang, "sens.levels_desc")));
 
         if enabled.len() < 5 {
-            let add_btn = gtk4::Button::with_label(t(lang, "+ Ajouter", "+ Add"));
+            let add_btn = gtk4::Button::with_label(tr(lang, "sens.add"));
             add_btn.add_css_class("flat");
-            let s = state.clone();
-            let cb = on_change.clone();
+            let (s, cb) = (state.clone(), on_change.clone());
             add_btn.connect_clicked(move |_| {
                 let mut st = s.borrow_mut();
                 let r = st.dpi_range();
@@ -144,37 +141,27 @@ impl SensitivityPage {
         }
 
         for (ord, &(idx, val)) in enabled.iter().enumerate() {
-            let is_act = idx == active;
-            let is_def = idx == def_idx;
-            let is_shf = idx == shf_idx;
-
             let row = adw::ActionRow::new();
-            row.set_title(&format!("{} {}", t(lang, "Palier", "Stage"), ord + 1));
-            if is_act {
-                row.set_subtitle(t(lang, "Actif maintenant", "Active now"));
+            row.set_title(&tr_fmt(lang, "sens.stage_n", &[("n", &(ord + 1).to_string())]));
+            if idx == active {
+                row.set_subtitle(tr(lang, "sens.active_now"));
             }
             row.set_activatable(true);
             {
-                let s = state.clone();
-                let cb = on_change.clone();
+                let (s, cb) = (state.clone(), on_change.clone());
                 row.connect_activated(move |_| {
                     s.borrow_mut().set_active_dpi_index(idx);
                     cb();
                 });
             }
 
-            let def_b = gtk4::ToggleButton::with_label(t(lang, "Déf", "Def"));
-            def_b.set_active(is_def);
+            let def_b = gtk4::ToggleButton::with_label(tr(lang, "sens.def_short"));
+            def_b.set_active(idx == def_idx);
             def_b.set_valign(gtk4::Align::Center);
             def_b.add_css_class("flat");
-            def_b.set_tooltip_text(Some(t(
-                lang,
-                "Palier par défaut au démarrage",
-                "Default stage on startup",
-            )));
+            def_b.set_tooltip_text(Some(tr(lang, "sens.def_tooltip")));
             {
-                let s = state.clone();
-                let cb = on_change.clone();
+                let (s, cb) = (state.clone(), on_change.clone());
                 def_b.connect_clicked(move |tb| {
                     if tb.is_active() {
                         let mut st = s.borrow_mut();
@@ -189,17 +176,12 @@ impl SensitivityPage {
             }
 
             let shf_b = gtk4::ToggleButton::with_label("Shift");
-            shf_b.set_active(is_shf);
+            shf_b.set_active(idx == shf_idx);
             shf_b.set_valign(gtk4::Align::Center);
             shf_b.add_css_class("flat");
-            shf_b.set_tooltip_text(Some(t(
-                lang,
-                "Palier utilisé par le bouton DPI Shift (G6)",
-                "Stage used by the DPI Shift (G6) button",
-            )));
+            shf_b.set_tooltip_text(Some(tr(lang, "sens.shift_tooltip")));
             {
-                let s = state.clone();
-                let cb = on_change.clone();
+                let (s, cb) = (state.clone(), on_change.clone());
                 shf_b.connect_clicked(move |tb| {
                     if tb.is_active() {
                         let mut st = s.borrow_mut();
@@ -226,12 +208,10 @@ impl SensitivityPage {
             spin.add_css_class("mono");
             spin.set_width_chars(5);
             {
-                let s = state.clone();
-                let cb = on_change.clone();
+                let (s, cb) = (state.clone(), on_change.clone());
                 spin.connect_value_changed(move |sp| {
                     let mut st = s.borrow_mut();
-                    let r = st.dpi_range();
-                    let q = parity::quantize(sp.value() as f32, r);
+                    let q = parity::quantize(sp.value() as f32, st.dpi_range());
                     if let Some(p) = st.draft.as_mut()
                         && p.dpi[idx] != q
                     {
@@ -249,13 +229,8 @@ impl SensitivityPage {
             row.add_suffix(&spin);
 
             if enabled.len() > 1 {
-                let del = gtk4::Button::from_icon_name("user-trash-symbolic");
-                del.add_css_class("flat");
-                del.set_valign(gtk4::Align::Center);
-                del.set_tooltip_text(Some(t(lang, "Supprimer ce palier", "Remove this stage")));
-                let s = state.clone();
-                let cb = on_change.clone();
-                del.connect_clicked(move |_| {
+                let (s, cb) = (state.clone(), on_change.clone());
+                let del = icon_button("user-trash-symbolic", tr(lang, "sens.remove_stage"), move || {
                     let mut st = s.borrow_mut();
                     let act = st.dpi_after_write.unwrap_or(st.snap.dpi_index);
                     if let Some(p) = st.draft.as_mut() {
@@ -282,44 +257,29 @@ impl SensitivityPage {
         }
         self.body.append(&stages_grp);
 
-        // ── Taux de rapport (Polling Rate) ──
         let rate_grp = adw::PreferencesGroup::new();
-        rate_grp.set_title(t(lang, "Taux de rapport USB", "USB Polling Rate"));
-        rate_grp.set_description(Some(t(
-            lang,
-            "Fréquence d'envoi de la position au PC (1000 Hz recommandé).",
-            "How often the mouse reports position to your PC (1000 Hz recommended).",
-        )));
-
-        let rate_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        rate_box.add_css_class("linked");
-        rate_box.set_homogeneous(true);
-        let mut first_rate: Option<gtk4::ToggleButton> = None;
-        for &(ms, label) in &[(8u8, "125 Hz"), (4, "250 Hz"), (2, "500 Hz"), (1, "1000 Hz")] {
-            let b = gtk4::ToggleButton::with_label(label);
-            if let Some(ref g) = first_rate {
-                b.set_group(Some(g));
-            } else {
-                first_rate = Some(b.clone());
-            }
-            b.set_active(rate_ms == ms);
-            let s = state.clone();
-            let cb = on_change.clone();
-            b.connect_toggled(move |tb| {
-                if tb.is_active() {
-                    let mut st = s.borrow_mut();
-                    if let Some(p) = st.draft.as_mut()
-                        && p.rate_ms != ms
-                    {
-                        p.rate_ms = ms;
-                        st.mark_dirty();
-                        drop(st);
-                        cb();
-                    }
+        rate_grp.set_title(tr(lang, "sens.polling_title"));
+        rate_grp.set_description(Some(tr(lang, "sens.polling_desc")));
+        let labels: Vec<&str> = POLLING_RATES.iter().map(|&(_, l)| l).collect();
+        let active_rate = POLLING_RATES
+            .iter()
+            .position(|&(ms, _)| ms == rate_ms)
+            .unwrap_or(3);
+        let rate_box = {
+            let (s, cb) = (state.clone(), on_change.clone());
+            radio_group(&labels, active_rate, true, move |i| {
+                let ms = POLLING_RATES[i].0;
+                let mut st = s.borrow_mut();
+                if let Some(p) = st.draft.as_mut()
+                    && p.rate_ms != ms
+                {
+                    p.rate_ms = ms;
+                    st.mark_dirty();
+                    drop(st);
+                    cb();
                 }
-            });
-            rate_box.append(&b);
-        }
+            })
+        };
         rate_grp.add(&rate_box);
         self.body.append(&rate_grp);
     }

@@ -1,8 +1,10 @@
 //! Scène interactive G502 HERO (GTK4 + Cairo + PangoCairo + Drag & Drop natif).
 //! Préserve exactement les polygones photo-space d'origine des 11 boutons et des 2 zones LED.
 use crate::{
-    state::{BUTTON_SHORT_TAGS, SharedState, assignment_label, hsv_to_rgb, rgb_to_hex, t},
-    widgets::{clear_box, draw_pango, draw_pango_clamped, rounded_rect_path},
+    colors::{hsv_to_rgb, rgb_to_hex},
+    i18n::{assignment_label, tr},
+    state::{BUTTON_SHORT_TAGS, SharedState},
+    widgets::{TextStyle, clear_box, draw_pango, draw_pango_clamped, rounded_rect_path},
 };
 use g502_hub::desktop;
 use gtk4::{cairo, gdk, glib, prelude::*};
@@ -491,32 +493,35 @@ impl MouseStage {
                     draw_pango(
                         cr,
                         &format!("{dpi}"),
-                        cx - 26.0,
-                        42.0,
-                        "Sans Bold 30",
-                        (0.95, 0.97, 1.0, 0.98),
-                        1.0,
-                        0.5,
+                        (cx - 26.0, 42.0),
+                        TextStyle {
+                            font: "Sans Bold 30",
+                            rgba: (0.95, 0.97, 1.0, 0.98),
+                            align: 1.0,
+                            valign: 0.5,
+                        },
                     );
                     draw_pango(
                         cr,
                         "DPI",
-                        cx - 14.0,
-                        32.0,
-                        "Sans Bold 11",
-                        (0.0, 0.72, 0.99, 1.0),
-                        0.0,
-                        0.5,
+                        (cx - 14.0, 32.0),
+                        TextStyle {
+                            font: "Sans Bold 11",
+                            rgba: (0.0, 0.72, 0.99, 1.0),
+                            align: 0.0,
+                            valign: 0.5,
+                        },
                     );
                     draw_pango(
                         cr,
                         &format!("{hz} Hz"),
-                        cx - 14.0,
-                        50.0,
-                        "Monospace Bold 9.5",
-                        (0.65, 0.70, 0.78, 0.78),
-                        0.0,
-                        0.5,
+                        (cx - 14.0, 50.0),
+                        TextStyle {
+                            font: "Monospace Bold 9.5",
+                            rgba: (0.65, 0.70, 0.78, 0.78),
+                            align: 0.0,
+                            valign: 0.5,
+                        },
                     );
                 }
 
@@ -574,43 +579,37 @@ impl MouseStage {
                     draw_pango(
                         cr,
                         "G502 HERO",
-                        w / 2.0,
-                        h / 2.0 - 12.0,
-                        "Sans Bold 18",
-                        (0.85, 0.88, 0.94, 0.9),
-                        0.5,
-                        0.5,
+                        (w / 2.0, h / 2.0 - 12.0),
+                        TextStyle {
+                            font: "Sans Bold 18",
+                            rgba: (0.85, 0.88, 0.94, 0.9),
+                            align: 0.5,
+                            valign: 0.5,
+                        },
                     );
                     let msg = if st.photo_job.is_some() {
-                        t(
-                            st.lang,
-                            "Téléchargement de la photo produit…",
-                            "Downloading product photo…",
-                        )
+                        tr(st.lang, "mouse.downloading_photo")
                     } else {
-                        t(
-                            st.lang,
-                            "Cliquez pour télécharger la photo de la G502 HERO",
-                            "Click to download the G502 HERO photo",
-                        )
+                        tr(st.lang, "mouse.click_to_download")
                     };
                     draw_pango(
                         cr,
                         msg,
-                        w / 2.0,
-                        h / 2.0 + 18.0,
-                        "Sans 10",
-                        (0.58, 0.63, 0.70, 0.85),
-                        0.5,
-                        0.5,
+                        (w / 2.0, h / 2.0 + 18.0),
+                        TextStyle {
+                            font: "Sans 10",
+                            rgba: (0.58, 0.63, 0.70, 0.85),
+                            align: 0.5,
+                            valign: 0.5,
+                        },
                     );
                 }
 
                 // ── Mode Éclairage : Zones LED & pastilles ──
                 if st.tab == "light" {
                     let hz = hovered_zone.get();
-                    let z0_lbl = t(st.lang, "Voyants DPI", "DPI Lights");
-                    let z1_lbl = t(st.lang, "Logo G", "G Logo");
+                    let z0_lbl = tr(st.lang, "mouse.zone_dpi");
+                    let z1_lbl = tr(st.lang, "mouse.zone_logo");
                     for (zone, label, ax, ay) in [
                         (0usize, z0_lbl, 110.0, 586.0),
                         (1usize, z1_lbl, 308.0, 754.0),
@@ -681,22 +680,24 @@ impl MouseStage {
                         draw_pango(
                             cr,
                             label,
-                            bx + 30.0,
-                            mid_y - 7.0,
-                            "Sans Bold 9.5",
-                            (0.95, 0.97, 1.0, 0.96),
-                            0.0,
-                            0.5,
+                            (bx + 30.0, mid_y - 7.0),
+                            TextStyle {
+                                font: "Sans Bold 9.5",
+                                rgba: (0.95, 0.97, 1.0, 0.96),
+                                align: 0.0,
+                                valign: 0.5,
+                            },
                         );
                         draw_pango(
                             cr,
                             &hex,
-                            bx + 30.0,
-                            mid_y + 8.0,
-                            "Monospace 8.5",
-                            (0.62, 0.68, 0.76, 0.85),
-                            0.0,
-                            0.5,
+                            (bx + 30.0, mid_y + 8.0),
+                            TextStyle {
+                                font: "Monospace 8.5",
+                                rgba: (0.62, 0.68, 0.76, 0.85),
+                                align: 0.0,
+                                valign: 0.5,
+                            },
                         );
                     }
                 }
@@ -829,23 +830,22 @@ impl MouseStage {
                         draw_pango(
                             cr,
                             tag,
-                            tag_x + tag_w / 2.0,
-                            mid_y,
-                            "Monospace Bold 8",
-                            if active {
-                                (ar.max(0.35), ag.max(0.72), ab.max(0.95), 1.0)
-                            } else {
-                                (0.68, 0.72, 0.80, 0.85)
+                            (tag_x + tag_w / 2.0, mid_y),
+                            TextStyle {
+                                font: "Monospace Bold 8",
+                                rgba: if active {
+                                    (ar.max(0.35), ag.max(0.72), ab.max(0.95), 1.0)
+                                } else {
+                                    (0.68, 0.72, 0.80, 0.85)
+                                },
+                                align: 0.5,
+                                valign: 0.5,
                             },
-                            0.5,
-                            0.5,
                         );
 
-                        // Nom de l'action assignée (FR / EN)
-                        let action_text = st
-                            .bindings
-                            .get(st.layer)
-                            .and_then(|v| v.get(b.index))
+                        // Nom de l'action assignée
+                        let raw_opt = st.bindings.get(st.layer).and_then(|v| v.get(b.index));
+                        let action_text = raw_opt
                             .map(|raw| {
                                 assignment_label(
                                     st.lang,
@@ -858,30 +858,30 @@ impl MouseStage {
                                 )
                             })
                             .unwrap_or_else(|| "—".into());
-                        let is_muted = matches!(
-                            action_text.as_str(),
-                            "Désactivé" | "Non assigné" | "Disabled" | "Unassigned"
-                        );
+                        let is_muted = raw_opt
+                            .is_some_and(|r| matches!(r.as_str(), "disabled" | "unassigned"));
                         let avail_w = (bx + bw - (tag_x + tag_w + 14.0)).max(20.0);
                         draw_pango_clamped(
                             cr,
                             &action_text,
-                            tag_x + tag_w + 8.0,
-                            mid_y,
+                            (tag_x + tag_w + 8.0, mid_y),
                             avail_w,
-                            if is_sel || is_drop {
-                                "Sans Bold 8.5"
-                            } else {
-                                "Sans 8.5"
+                            TextStyle {
+                                font: if is_sel || is_drop {
+                                    "Sans Bold 8.5"
+                                } else {
+                                    "Sans 8.5"
+                                },
+                                rgba: if is_sel || is_drop {
+                                    (0.98, 0.99, 1.0, 1.0)
+                                } else if is_muted {
+                                    (0.50, 0.54, 0.62, 0.72)
+                                } else {
+                                    (0.86, 0.89, 0.94, 0.92)
+                                },
+                                align: 0.0,
+                                valign: 0.5,
                             },
-                            if is_sel || is_drop {
-                                (0.98, 0.99, 1.0, 1.0)
-                            } else if is_muted {
-                                (0.50, 0.54, 0.62, 0.72)
-                            } else {
-                                (0.86, 0.89, 0.94, 0.92)
-                            },
-                            0.5,
                         );
                     }
                 }
@@ -1104,8 +1104,9 @@ impl MouseStage {
         match tab.as_str() {
             "buttons" => {
                 self.hud_box.set_visible(true);
-                let std_lbl = t(lang, "Standard", "Primary");
-                for (idx, label) in [(0usize, std_lbl), (1, "G-Shift")] {
+                let std_lbl = tr(lang, "mouse.layer_primary");
+                let gsh_lbl = tr(lang, "mouse.layer_gshift");
+                for (idx, label) in [(0usize, std_lbl), (1, gsh_lbl)] {
                     let b = gtk4::Button::with_label(label);
                     b.add_css_class("flat");
                     b.add_css_class("hud-seg");

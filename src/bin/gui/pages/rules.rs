@@ -1,7 +1,8 @@
-//! Onglet Jeux & Apps — Règles automatiques (100% bilingue FR / EN).
+//! Onglet Jeux & Apps — Règles automatiques.
 use crate::{
-    state::{Lang, SharedState, make_id, t},
-    widgets::clear_box,
+    i18n::{Lang, tr},
+    state::{SharedState, make_id},
+    widgets::{clear_box, icon_button, radio_group},
 };
 use g502_hub::parity;
 use gtk4::prelude::*;
@@ -9,6 +10,34 @@ use libadwaita as adw;
 use libadwaita::prelude::*;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
+
+const TRIGGERS: &[(&str, &str)] = &[
+    ("game", "rules.trig_game"),
+    ("app", "rules.trig_app"),
+    ("title", "rules.trig_title"),
+    ("media", "rules.trig_media"),
+];
+
+const LIGHT_OPTS: &[(&str, &str)] = &[
+    ("", "rules.light_keep"),
+    ("color", "rules.light_color"),
+    ("breathing", "rules.light_breathing"),
+    ("wave", "rules.light_wave"),
+    ("dpi", "rules.light_dpi"),
+    ("screen", "rules.light_screen"),
+    ("audio", "rules.light_audio"),
+    ("art", "rules.light_art"),
+    ("game", "rules.light_game"),
+];
+
+struct RuleEditorCtx<'a> {
+    lang: Lang,
+    draft: &'a Value,
+    games: &'a [Value],
+    seen_apps: &'a [String],
+    seen_media: &'a [String],
+    profiles_len: usize,
+}
 
 pub struct RulesPage {
     pub root: gtk4::ScrolledWindow,
@@ -69,10 +98,7 @@ impl RulesPage {
         };
 
         let sig = format!(
-            "{:?}|{editing}|{draft}|{:?}|{:?}|{:?}|{:?}|{:?}|{}|{}",
-            lang,
-            rules,
-            active_rule,
+            "{lang:?}|{editing}|{draft}|{rules:?}|{active_rule:?}|{:?}|{:?}|{:?}|{}|{}",
             ctx.app,
             ctx.title,
             ctx.media,
@@ -88,12 +114,14 @@ impl RulesPage {
         if editing {
             self.build_editor(
                 state,
-                lang,
-                &draft,
-                &games,
-                &seen_apps,
-                &seen_media,
-                profiles_len,
+                RuleEditorCtx {
+                    lang,
+                    draft: &draft,
+                    games: &games,
+                    seen_apps: &seen_apps,
+                    seen_media: &seen_media,
+                    profiles_len,
+                },
                 on_change,
             );
             return;
@@ -101,7 +129,7 @@ impl RulesPage {
 
         // Détection en direct
         let live_grp = adw::PreferencesGroup::new();
-        live_grp.set_title(t(lang, "Détection en direct", "Live Detection"));
+        live_grp.set_title(tr(lang, "rules.live_title"));
         let live_row = adw::ActionRow::new();
         let active_id = active_rule
             .as_ref()
@@ -118,14 +146,11 @@ impl RulesPage {
                         .and_then(|r| r["name"].as_str())
                 })
             });
-        live_row.set_title(active_name.unwrap_or(t(
-            lang,
-            "Aucune règle active actuellement",
-            "No rule active right now",
-        )));
+        live_row.set_title(active_name.unwrap_or(tr(lang, "rules.none_active")));
+
         let mut details = Vec::new();
         if let Some(g) = ctx.game.as_ref() {
-            details.push(format!("{}: {}", t(lang, "Jeu", "Game"), g.name));
+            details.push(format!("{}: {}", tr(lang, "rules.game_prefix"), g.name));
         }
         if !ctx.app.is_empty() {
             details.push(format!("App: {}", ctx.app));
@@ -137,21 +162,16 @@ impl RulesPage {
                 &m.player
             };
             if !label.is_empty() {
-                details.push(format!("{}: {label}", t(lang, "Média", "Media")));
+                details.push(format!("{}: {label}", tr(lang, "rules.media_prefix")));
             }
         }
         live_row.set_subtitle(&if details.is_empty() {
-            t(
-                lang,
-                "Lancez un jeu ou une application pour tester vos règles.",
-                "Launch a game or app to see automatic rule detection.",
-            )
-            .into()
+            tr(lang, "rules.live_empty").to_string()
         } else {
             details.join(" · ")
         });
         if active_name.is_some() {
-            let b = gtk4::Label::new(Some(t(lang, "Actif", "Active")));
+            let b = gtk4::Label::new(Some(tr(lang, "rules.active")));
             b.add_css_class("pill-badge");
             b.add_css_class("pill-green");
             b.set_valign(gtk4::Align::Center);
@@ -162,25 +182,20 @@ impl RulesPage {
 
         // Liste des règles prioritaires
         let list_grp = adw::PreferencesGroup::new();
-        list_grp.set_title(t(lang, "Règles automatiques", "Automatic Rules"));
-        list_grp.set_description(Some(t(
-            lang,
-            "La première règle correspondante change automatiquement le profil ou l'éclairage.",
-            "The first matching rule automatically switches your mouse profile or lighting.",
-        )));
+        list_grp.set_title(tr(lang, "rules.list_title"));
+        list_grp.set_description(Some(tr(lang, "rules.list_desc")));
 
-        let add_btn = gtk4::Button::with_label(t(lang, "+ Nouvelle règle", "+ New Rule"));
+        let add_btn = gtk4::Button::with_label(tr(lang, "rules.new_btn"));
         add_btn.add_css_class("suggested-action");
         add_btn.add_css_class("pill");
         {
-            let s = state.clone();
-            let cb = on_change.clone();
+            let (s, cb) = (state.clone(), on_change.clone());
             add_btn.connect_clicked(move |_| {
                 let mut st = s.borrow_mut();
                 let l = st.lang;
                 st.rule_draft = json!({
                     "id": make_id(),
-                    "name": t(l, "Nouvelle règle", "New Rule"),
+                    "name": tr(l, "rules.default_name"),
                     "enabled": true,
                     "trigger": "game",
                     "value": "any",
@@ -196,150 +211,33 @@ impl RulesPage {
 
         if rules.is_empty() {
             let empty_row = adw::ActionRow::new();
-            empty_row.set_title(t(lang, "Aucune règle configurée", "No rules yet"));
-            empty_row.set_subtitle(t(
-                lang,
-                "Ajoutez une règle pour basculer automatiquement de profil en jeu ou lors d'un média.",
-                "Add a rule to automatically switch profiles in games or while playing media.",
-            ));
+            empty_row.set_title(tr(lang, "rules.empty_title"));
+            empty_row.set_subtitle(tr(lang, "rules.empty_desc"));
             list_grp.add(&empty_row);
         } else {
             let total = rules.len();
             for (idx, rule) in rules.iter().enumerate() {
                 let id = rule["id"].as_str().unwrap_or("").to_string();
-                let name = rule["name"]
-                    .as_str()
-                    .unwrap_or(t(lang, "Règle", "Rule"));
-                let enabled = rule["enabled"].as_bool().unwrap_or(true);
                 let is_live = active_id.as_deref() == Some(id.as_str());
-
-                let row = adw::ActionRow::new();
-                row.set_title(name);
-                row.set_subtitle(&format!(
-                    "{}  →  {}",
-                    parity::trigger_description(rule, &games),
-                    parity::action_description(rule)
+                list_grp.add(&build_rule_row(
+                    RuleRowCtx {
+                        lang,
+                        rule,
+                        idx,
+                        total,
+                        is_live,
+                        games: &games,
+                    },
+                    state,
+                    on_change,
                 ));
-
-                if is_live {
-                    let b = gtk4::Label::new(Some(t(lang, "En cours", "Active")));
-                    b.add_css_class("pill-badge");
-                    b.add_css_class("pill-green");
-                    b.set_valign(gtk4::Align::Center);
-                    row.add_suffix(&b);
-                }
-
-                let sw = gtk4::Switch::new();
-                sw.set_active(enabled);
-                sw.set_valign(gtk4::Align::Center);
-                {
-                    let s = state.clone();
-                    let cb = on_change.clone();
-                    sw.connect_state_set(move |_, val| {
-                        let mut st = s.borrow_mut();
-                        if let Some(arr) = st.settings["rules"].as_array_mut()
-                            && idx < arr.len()
-                        {
-                            arr[idx]["enabled"] = json!(val);
-                            st.send_settings_throttled(true);
-                        }
-                        drop(st);
-                        cb();
-                        gtk4::glib::Propagation::Proceed
-                    });
-                }
-
-                let up = gtk4::Button::from_icon_name("go-up-symbolic");
-                up.add_css_class("flat");
-                up.set_valign(gtk4::Align::Center);
-                up.set_sensitive(idx > 0);
-                {
-                    let s = state.clone();
-                    let cb = on_change.clone();
-                    up.connect_clicked(move |_| {
-                        let mut st = s.borrow_mut();
-                        if let Some(arr) = st.settings["rules"].as_array_mut()
-                            && idx > 0
-                        {
-                            arr.swap(idx - 1, idx);
-                            st.send_settings_throttled(true);
-                        }
-                        drop(st);
-                        cb();
-                    });
-                }
-
-                let dn = gtk4::Button::from_icon_name("go-down-symbolic");
-                dn.add_css_class("flat");
-                dn.set_valign(gtk4::Align::Center);
-                dn.set_sensitive(idx + 1 < total);
-                {
-                    let s = state.clone();
-                    let cb = on_change.clone();
-                    dn.connect_clicked(move |_| {
-                        let mut st = s.borrow_mut();
-                        if let Some(arr) = st.settings["rules"].as_array_mut()
-                            && idx + 1 < arr.len()
-                        {
-                            arr.swap(idx, idx + 1);
-                            st.send_settings_throttled(true);
-                        }
-                        drop(st);
-                        cb();
-                    });
-                }
-
-                let edit = gtk4::Button::from_icon_name("document-edit-symbolic");
-                edit.add_css_class("flat");
-                edit.set_valign(gtk4::Align::Center);
-                edit.set_tooltip_text(Some(t(lang, "Modifier", "Edit")));
-                {
-                    let s = state.clone();
-                    let cb = on_change.clone();
-                    let r_val = rule.clone();
-                    edit.connect_clicked(move |_| {
-                        let mut st = s.borrow_mut();
-                        st.rule_draft = r_val.clone();
-                        st.editing_rule = true;
-                        drop(st);
-                        cb();
-                    });
-                }
-
-                let del = gtk4::Button::from_icon_name("user-trash-symbolic");
-                del.add_css_class("flat");
-                del.set_valign(gtk4::Align::Center);
-                del.set_tooltip_text(Some(t(lang, "Supprimer", "Delete")));
-                {
-                    let s = state.clone();
-                    let cb = on_change.clone();
-                    let id_d = id.clone();
-                    del.connect_clicked(move |_| {
-                        let mut st = s.borrow_mut();
-                        let l = st.lang;
-                        if let Some(arr) = st.settings["rules"].as_array_mut() {
-                            arr.retain(|r| r["id"].as_str() != Some(id_d.as_str()));
-                            st.send_settings_throttled(true);
-                            st.notify("info", t(l, "Règle supprimée", "Rule deleted"));
-                        }
-                        drop(st);
-                        cb();
-                    });
-                }
-
-                row.add_suffix(&sw);
-                row.add_suffix(&up);
-                row.add_suffix(&dn);
-                row.add_suffix(&edit);
-                row.add_suffix(&del);
-                list_grp.add(&row);
             }
         }
         self.content.append(&list_grp);
 
         // Modèles rapides
         let tpl_grp = adw::PreferencesGroup::new();
-        tpl_grp.set_title(t(lang, "Modèles rapides", "Quick Templates"));
+        tpl_grp.set_title(tr(lang, "rules.templates"));
         let tbox = gtk4::FlowBox::new();
         tbox.set_selection_mode(gtk4::SelectionMode::None);
         tbox.set_column_spacing(8);
@@ -347,12 +245,11 @@ impl RulesPage {
         for tpl in parity::templates() {
             let label = tpl["name"]
                 .as_str()
-                .unwrap_or(t(lang, "Modèle", "Template"))
+                .unwrap_or(tr(lang, "rules.template_fallback"))
                 .to_string();
             let b = gtk4::Button::with_label(&format!("+ {label}"));
             b.add_css_class("pill");
-            let s = state.clone();
-            let cb = on_change.clone();
+            let (s, cb) = (state.clone(), on_change.clone());
             b.connect_clicked(move |_| {
                 let mut r = tpl.clone();
                 r["id"] = json!(make_id());
@@ -368,32 +265,24 @@ impl RulesPage {
         self.content.append(&tpl_grp);
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn build_editor(
-        &self,
-        state: &SharedState,
-        lang: Lang,
-        draft: &Value,
-        games: &[Value],
-        seen_apps: &[String],
-        seen_media: &[String],
-        profiles_len: usize,
-        on_change: &Rc<dyn Fn()>,
-    ) {
+    fn build_editor(&self, state: &SharedState, ctx: RuleEditorCtx<'_>, on_change: &Rc<dyn Fn()>) {
+        let RuleEditorCtx {
+            lang,
+            draft,
+            games,
+            seen_apps,
+            seen_media,
+            profiles_len,
+        } = ctx;
         let trigger = draft["trigger"].as_str().unwrap_or("game").to_string();
         let lighting = draft["lighting"].as_str().unwrap_or("").to_string();
-        let slot_val = draft["slot"].as_u64().unwrap_or(0);
+        let slot_val = draft["slot"].as_u64().unwrap_or(0) as usize;
 
         let top = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
-        let back = gtk4::Button::with_label(t(
-            lang,
-            "← Retour aux règles",
-            "← Back to rules",
-        ));
+        let back = gtk4::Button::with_label(tr(lang, "rules.back"));
         back.add_css_class("flat");
         {
-            let s = state.clone();
-            let cb = on_change.clone();
+            let (s, cb) = (state.clone(), on_change.clone());
             back.connect_clicked(move |_| {
                 s.borrow_mut().editing_rule = false;
                 cb();
@@ -401,18 +290,17 @@ impl RulesPage {
         }
         let spacer = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         spacer.set_hexpand(true);
-        let save = gtk4::Button::with_label(t(lang, "Enregistrer la règle", "Save Rule"));
+        let save = gtk4::Button::with_label(tr(lang, "rules.save"));
         save.add_css_class("suggested-action");
         save.add_css_class("pill");
         {
-            let s = state.clone();
-            let cb = on_change.clone();
+            let (s, cb) = (state.clone(), on_change.clone());
             save.connect_clicked(move |_| {
                 let mut st = s.borrow_mut();
                 let l = st.lang;
                 let mut rule = st.rule_draft.clone();
                 if rule["name"].as_str().unwrap_or("").trim().is_empty() {
-                    rule["name"] = json!(t(l, "Règle", "Rule"));
+                    rule["name"] = json!(tr(l, "rules.fallback_name"));
                 }
                 let id = rule["id"].as_str().unwrap_or("").to_string();
                 if let Some(arr) = st.settings["rules"].as_array_mut() {
@@ -424,7 +312,7 @@ impl RulesPage {
                     st.send_settings_throttled(true);
                 }
                 st.editing_rule = false;
-                st.notify("success", t(l, "Règle enregistrée", "Rule saved"));
+                st.notify("success", tr(l, "rules.saved"));
                 drop(st);
                 cb();
             });
@@ -435,10 +323,10 @@ impl RulesPage {
         self.content.append(&top);
 
         let trig_grp = adw::PreferencesGroup::new();
-        trig_grp.set_title(t(lang, "Déclencheur", "Trigger"));
+        trig_grp.set_title(tr(lang, "rules.trigger"));
 
         let name_row = adw::EntryRow::new();
-        name_row.set_title(t(lang, "Nom de la règle", "Rule name"));
+        name_row.set_title(tr(lang, "rules.rule_name"));
         name_row.set_text(draft["name"].as_str().unwrap_or(""));
         {
             let s = state.clone();
@@ -448,48 +336,31 @@ impl RulesPage {
         }
         trig_grp.add(&name_row);
 
-        let kind_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        kind_box.add_css_class("linked");
-        kind_box.set_homogeneous(true);
-        kind_box.set_margin_top(10);
-        let mut first_t: Option<gtk4::ToggleButton> = None;
-        for &(k, l_fr, l_en) in &[
-            ("game", "Jeu Steam", "Steam Game"),
-            ("app", "Application", "Active App"),
-            ("title", "Titre fenêtre", "Window Title"),
-            ("media", "Média", "Playing Media"),
-        ] {
-            let b = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
-            if let Some(ref g) = first_t {
-                b.set_group(Some(g));
-            } else {
-                first_t = Some(b.clone());
-            }
-            b.set_active(trigger == k);
-            let s = state.clone();
-            let cb = on_change.clone();
-            b.connect_toggled(move |tb| {
-                if tb.is_active() {
-                    let mut st = s.borrow_mut();
-                    if st.rule_draft["trigger"].as_str() != Some(k) {
-                        st.rule_draft["trigger"] = json!(k);
-                        if k == "game" && st.rule_draft["value"].as_str().unwrap_or("").is_empty()
-                        {
-                            st.rule_draft["value"] = json!("any");
-                        }
-                        drop(st);
-                        cb();
-                    }
+        let trig_idx = TRIGGERS
+            .iter()
+            .position(|&(k, _)| k == trigger)
+            .unwrap_or(0);
+        let trig_labels: Vec<&str> = TRIGGERS.iter().map(|&(_, tk)| tr(lang, tk)).collect();
+        let (s, cb) = (state.clone(), on_change.clone());
+        let kind_box = radio_group(&trig_labels, trig_idx, true, move |i| {
+            let k = TRIGGERS[i].0;
+            let mut st = s.borrow_mut();
+            if st.rule_draft["trigger"].as_str() != Some(k) {
+                st.rule_draft["trigger"] = json!(k);
+                if k == "game" && st.rule_draft["value"].as_str().unwrap_or("").is_empty() {
+                    st.rule_draft["value"] = json!("any");
                 }
-            });
-            kind_box.append(&b);
-        }
+                drop(st);
+                cb();
+            }
+        });
+        kind_box.set_margin_top(10);
         trig_grp.add(&kind_box);
 
         if trigger == "game" {
             let cur_val = draft["value"].as_str().unwrap_or("any").to_string();
             let mut ids = vec!["any".to_string()];
-            let mut labels = vec![t(lang, "N'importe quel jeu Steam", "Any Steam game").to_string()];
+            let mut labels = vec![tr(lang, "rules.any_game").to_string()];
             for g in games {
                 let id = g["appid"]
                     .as_str()
@@ -497,7 +368,7 @@ impl RulesPage {
                     .unwrap_or_else(|| g["appid"].to_string());
                 let name = g["name"]
                     .as_str()
-                    .unwrap_or(t(lang, "Jeu", "Game"));
+                    .unwrap_or(tr(lang, "rules.game_prefix"));
                 ids.push(id.clone());
                 labels.push(format!("{name} ({id})"));
             }
@@ -515,23 +386,14 @@ impl RulesPage {
             trig_grp.add(&dd);
         } else {
             let val_row = adw::EntryRow::new();
-            val_row.set_title(match trigger.as_str() {
-                "app" => t(
-                    lang,
-                    "Classe d'application (ex: firefox, mpv)",
-                    "App window class (e.g. firefox, mpv)",
-                ),
-                "title" => t(
-                    lang,
-                    "Texte du titre (ex: YouTube)",
-                    "Window title text (e.g. YouTube)",
-                ),
-                _ => t(
-                    lang,
-                    "Titre, artiste ou source (ex: spotify)",
-                    "Title, artist or player (e.g. spotify)",
-                ),
-            });
+            val_row.set_title(tr(
+                lang,
+                match trigger.as_str() {
+                    "app" => "rules.hint_app",
+                    "title" => "rules.hint_title",
+                    _ => "rules.hint_media",
+                },
+            ));
             val_row.set_text(draft["value"].as_str().unwrap_or(""));
             {
                 let s = state.clone();
@@ -541,12 +403,10 @@ impl RulesPage {
             }
             trig_grp.add(&val_row);
 
-            let recent = if trigger == "app" {
-                seen_apps
-            } else if trigger == "media" {
-                seen_media
-            } else {
-                &[]
+            let recent = match trigger.as_str() {
+                "app" => seen_apps,
+                "media" => seen_media,
+                _ => &[],
             };
             if !recent.is_empty() {
                 let flow = gtk4::FlowBox::new();
@@ -557,9 +417,7 @@ impl RulesPage {
                 for val in recent.iter().take(6) {
                     let chip = gtk4::Button::with_label(val);
                     chip.add_css_class("pill");
-                    let s = state.clone();
-                    let cb = on_change.clone();
-                    let v = val.clone();
+                    let (s, cb, v) = (state.clone(), on_change.clone(), val.clone());
                     chip.connect_clicked(move |_| {
                         s.borrow_mut().rule_draft["value"] = json!(v);
                         cb();
@@ -572,77 +430,43 @@ impl RulesPage {
         self.content.append(&trig_grp);
 
         let act_grp = adw::PreferencesGroup::new();
-        act_grp.set_title(t(lang, "Actions à appliquer", "Actions"));
+        act_grp.set_title(tr(lang, "rules.actions"));
 
         let slot_row = adw::ActionRow::new();
-        slot_row.set_title(t(
-            lang,
-            "Basculer sur le profil souris",
-            "Switch mouse profile",
-        ));
-        let sbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        sbox.add_css_class("linked");
-        sbox.set_valign(gtk4::Align::Center);
-        let mut first_s: Option<gtk4::ToggleButton> = None;
-        for s_opt in 0..=profiles_len as u64 {
-            let lbl = if s_opt == 0 {
-                t(lang, "Aucun", "None").into()
-            } else {
-                format!("P{s_opt}")
-            };
-            let b = gtk4::ToggleButton::with_label(&lbl);
-            if let Some(ref g) = first_s {
-                b.set_group(Some(g));
-            } else {
-                first_s = Some(b.clone());
-            }
-            b.set_active(slot_val == s_opt);
-            let s = state.clone();
-            let cb = on_change.clone();
-            b.connect_toggled(move |tb| {
-                if tb.is_active() {
-                    let target = if s_opt == 0 { Value::Null } else { json!(s_opt) };
-                    let mut st = s.borrow_mut();
-                    if st.rule_draft["slot"] != target {
-                        st.rule_draft["slot"] = target;
-                        drop(st);
-                        cb();
-                    }
-                }
-            });
-            sbox.append(&b);
+        slot_row.set_title(tr(lang, "rules.switch_slot"));
+        let mut slot_labels = vec![tr(lang, "rules.none").to_string()];
+        for n in 1..=profiles_len {
+            slot_labels.push(format!("P{n}"));
         }
+        let slot_refs: Vec<&str> = slot_labels.iter().map(|s| s.as_str()).collect();
+        let (s, cb) = (state.clone(), on_change.clone());
+        let sbox = radio_group(&slot_refs, slot_val.min(profiles_len), false, move |i| {
+            let target = if i == 0 { Value::Null } else { json!(i as u64) };
+            let mut st = s.borrow_mut();
+            if st.rule_draft["slot"] != target {
+                st.rule_draft["slot"] = target;
+                drop(st);
+                cb();
+            }
+        });
+        sbox.set_valign(gtk4::Align::Center);
         slot_row.add_suffix(&sbox);
         act_grp.add(&slot_row);
 
-        let light_opts = [
-            ("", "Ne pas changer", "Don't change"),
-            ("color", "Couleur fixe", "Fixed color"),
-            ("breathing", "Respiration", "Breathing"),
-            ("wave", "Vague RVB", "Color wave"),
-            ("dpi", "Couleurs DPI", "DPI colors"),
-            ("screen", "Échantillonnage écran", "Screen sampler"),
-            ("audio", "Visualiseur audio", "Audio visualizer"),
-            ("art", "Pochette média", "Cover art"),
-            ("game", "Pilote jeu", "Game-driven"),
-        ];
-        let l_labels: Vec<&str> = light_opts
-            .iter()
-            .map(|&(_, fr, en)| t(lang, fr, en))
-            .collect();
+        let l_labels: Vec<&str> = LIGHT_OPTS.iter().map(|&(_, tk)| tr(lang, tk)).collect();
         let l_row = adw::ActionRow::new();
-        l_row.set_title(t(lang, "Remplacer l'éclairage", "Override lighting"));
+        l_row.set_title(tr(lang, "rules.override_light"));
         let l_dd = gtk4::DropDown::from_strings(&l_labels);
         l_dd.set_valign(gtk4::Align::Center);
-        let l_pos = light_opts
+        let l_pos = LIGHT_OPTS
             .iter()
-            .position(|&(k, _, _)| k == lighting)
+            .position(|&(k, _)| k == lighting)
             .unwrap_or(0) as u32;
         l_dd.set_selected(l_pos);
         {
             let s = state.clone();
             l_dd.connect_selected_notify(move |d| {
-                if let Some(&(k, _, _)) = light_opts.get(d.selected() as usize) {
+                if let Some(&(k, _)) = LIGHT_OPTS.get(d.selected() as usize) {
                     s.borrow_mut().rule_draft["lighting"] = if k.is_empty() {
                         Value::Null
                     } else {
@@ -656,4 +480,135 @@ impl RulesPage {
 
         self.content.append(&act_grp);
     }
+}
+
+struct RuleRowCtx<'a> {
+    lang: Lang,
+    rule: &'a Value,
+    idx: usize,
+    total: usize,
+    is_live: bool,
+    games: &'a [Value],
+}
+
+fn build_rule_row(
+    ctx: RuleRowCtx<'_>,
+    state: &SharedState,
+    on_change: &Rc<dyn Fn()>,
+) -> adw::ActionRow {
+    let RuleRowCtx {
+        lang,
+        rule,
+        idx,
+        total,
+        is_live,
+        games,
+    } = ctx;
+    let id = rule["id"].as_str().unwrap_or("").to_string();
+    let name = rule["name"]
+        .as_str()
+        .unwrap_or(tr(lang, "rules.fallback_name"));
+    let enabled = rule["enabled"].as_bool().unwrap_or(true);
+
+    let row = adw::ActionRow::new();
+    row.set_title(name);
+    row.set_subtitle(&format!(
+        "{}  →  {}",
+        parity::trigger_description(rule, games),
+        parity::action_description(rule)
+    ));
+
+    if is_live {
+        let b = gtk4::Label::new(Some(tr(lang, "rules.active")));
+        b.add_css_class("pill-badge");
+        b.add_css_class("pill-green");
+        b.set_valign(gtk4::Align::Center);
+        row.add_suffix(&b);
+    }
+
+    let sw = gtk4::Switch::new();
+    sw.set_active(enabled);
+    sw.set_valign(gtk4::Align::Center);
+    {
+        let (s, cb) = (state.clone(), on_change.clone());
+        sw.connect_state_set(move |_, val| {
+            let mut st = s.borrow_mut();
+            if let Some(arr) = st.settings["rules"].as_array_mut()
+                && idx < arr.len()
+            {
+                arr[idx]["enabled"] = json!(val);
+                st.send_settings_throttled(true);
+            }
+            drop(st);
+            cb();
+            gtk4::glib::Propagation::Proceed
+        });
+    }
+
+    let up = {
+        let (s, cb) = (state.clone(), on_change.clone());
+        let b = icon_button("go-up-symbolic", "", move || {
+            let mut st = s.borrow_mut();
+            if let Some(arr) = st.settings["rules"].as_array_mut()
+                && idx > 0
+            {
+                arr.swap(idx - 1, idx);
+                st.send_settings_throttled(true);
+            }
+            drop(st);
+            cb();
+        });
+        b.set_sensitive(idx > 0);
+        b
+    };
+
+    let dn = {
+        let (s, cb) = (state.clone(), on_change.clone());
+        let b = icon_button("go-down-symbolic", "", move || {
+            let mut st = s.borrow_mut();
+            if let Some(arr) = st.settings["rules"].as_array_mut()
+                && idx + 1 < arr.len()
+            {
+                arr.swap(idx, idx + 1);
+                st.send_settings_throttled(true);
+            }
+            drop(st);
+            cb();
+        });
+        b.set_sensitive(idx + 1 < total);
+        b
+    };
+
+    let edit = {
+        let (s, cb, r_val) = (state.clone(), on_change.clone(), rule.clone());
+        icon_button("document-edit-symbolic", tr(lang, "rules.edit"), move || {
+            let mut st = s.borrow_mut();
+            st.rule_draft = r_val.clone();
+            st.editing_rule = true;
+            drop(st);
+            cb();
+        })
+    };
+
+    let del = {
+        let (s, cb, id_d) = (state.clone(), on_change.clone(), id);
+        icon_button("user-trash-symbolic", tr(lang, "rules.delete"), move || {
+            let mut st = s.borrow_mut();
+            let l = st.lang;
+            if let Some(arr) = st.settings["rules"].as_array_mut() {
+                arr.retain(|r| r["id"].as_str() != Some(id_d.as_str()));
+                st.send_settings_throttled(true);
+                st.notify("info", tr(l, "rules.deleted"));
+            }
+            drop(st);
+            cb();
+        })
+    };
+
+    row.add_suffix(&sw);
+    row.add_suffix(&up);
+    row.add_suffix(&dn);
+    row.add_suffix(&edit);
+    row.add_suffix(&del);
+    row
 }

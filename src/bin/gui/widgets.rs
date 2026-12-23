@@ -1,14 +1,14 @@
-//! Widgets GTK4 + libadwaita + PangoCairo réutilisables (piste DPI, roue chromatique, aides).
-use crate::state::{Lang, SharedState, hex_to_rgb, hsv_to_rgb, rgb_to_hex, rgb_to_hsv, t};
+//! Widgets GTK4 + libadwaita + PangoCairo réutilisables (zéro allow, constructeurs DRY).
+use crate::{
+    colors::{hex_to_rgb, hsv_to_rgb, rgb_to_hex, rgb_to_hsv},
+    i18n::{Lang, tr},
+    state::SharedState,
+};
 use g502_hub::parity;
 use gtk4::{cairo, pango, prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use std::{
-    cell::Cell,
-    f64::consts::TAU,
-    rc::Rc,
-};
+use std::{cell::Cell, f64::consts::TAU, rc::Rc};
 
 pub fn clear_box(b: &gtk4::Box) {
     while let Some(child) = b.first_child() {
@@ -21,6 +21,73 @@ pub fn keycap_label(text: &str) -> gtk4::Label {
     l.add_css_class("keycap");
     l.set_valign(gtk4::Align::Center);
     l
+}
+
+pub fn icon_button(icon: &str, tooltip: &str, on_click: impl Fn() + 'static) -> gtk4::Button {
+    let btn = gtk4::Button::from_icon_name(icon);
+    btn.add_css_class("flat");
+    btn.set_valign(gtk4::Align::Center);
+    if !tooltip.is_empty() {
+        btn.set_tooltip_text(Some(tooltip));
+    }
+    btn.connect_clicked(move |_| on_click());
+    btn
+}
+
+/// Barre segmentée radio (groupée proprement via `ToggleButton::set_group`).
+pub fn radio_group(
+    labels: &[&str],
+    active_idx: usize,
+    homogeneous: bool,
+    on_select: impl Fn(usize) + 'static,
+) -> gtk4::Box {
+    let box_w = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    box_w.add_css_class("linked");
+    box_w.set_homogeneous(homogeneous);
+    let on_select = Rc::new(on_select);
+    let mut first: Option<gtk4::ToggleButton> = None;
+
+    for (i, &label) in labels.iter().enumerate() {
+        let btn = gtk4::ToggleButton::with_label(label);
+        if let Some(ref g) = first {
+            btn.set_group(Some(g));
+        } else {
+            first = Some(btn.clone());
+        }
+        btn.set_active(i == active_idx);
+        let cb = on_select.clone();
+        btn.connect_toggled(move |tb| {
+            if tb.is_active() {
+                cb(i);
+            }
+        });
+        box_w.append(&btn);
+    }
+    box_w
+}
+
+/// Ligne libadwaita avec curseur horizontal.
+pub fn scale_row(
+    title: &str,
+    subtitle: Option<&str>,
+    value: f64,
+    bounds: (f64, f64, f64),
+    draw_value: bool,
+    on_change: impl Fn(f64) + 'static,
+) -> adw::ActionRow {
+    let row = adw::ActionRow::new();
+    row.set_title(title);
+    if let Some(sub) = subtitle {
+        row.set_subtitle(sub);
+    }
+    let sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, bounds.0, bounds.1, bounds.2);
+    sc.set_value(value.clamp(bounds.0, bounds.1));
+    sc.set_size_request(150, -1);
+    sc.set_draw_value(draw_value);
+    sc.set_valign(gtk4::Align::Center);
+    sc.connect_value_changed(move |s| on_change(s.value()));
+    row.add_suffix(&sc);
+    row
 }
 
 pub fn color_dot(rgb: [u8; 3], size: i32) -> gtk4::DrawingArea {
@@ -41,57 +108,49 @@ pub fn color_dot(rgb: [u8; 3], size: i32) -> gtk4::DrawingArea {
     da
 }
 
-/// Texte net PangoCairo (crénage et antialiasing natifs, jamais l'API toy de Cairo).
-#[allow(clippy::too_many_arguments)]
-pub fn draw_pango(
-    cr: &cairo::Context,
-    text: &str,
-    x: f64,
-    y: f64,
-    font: &str,
-    rgba: (f64, f64, f64, f64),
-    align: f64, // 0.0 = gauche, 0.5 = centré, 1.0 = droite
-    valign: f64, // 0.0 = haut, 0.5 = centré verticalement, 1.0 = bas
-) -> (f64, f64) {
+#[derive(Clone, Copy)]
+pub struct TextStyle<'a> {
+    pub font: &'a str,
+    pub rgba: (f64, f64, f64, f64),
+    pub align: f64,
+    pub valign: f64,
+}
+
+/// Texte net PangoCairo (crénage et antialiasing natifs).
+pub fn draw_pango(cr: &cairo::Context, text: &str, pos: (f64, f64), style: TextStyle<'_>) {
     let layout = pangocairo::functions::create_layout(cr);
-    let desc = pango::FontDescription::from_string(font);
+    let desc = pango::FontDescription::from_string(style.font);
     layout.set_font_description(Some(&desc));
     layout.set_text(text);
     let (pw, ph) = layout.pixel_size();
-    let (w, h) = (pw as f64, ph as f64);
-    let dx = x - w * align;
-    let dy = y - h * valign;
+    let dx = pos.0 - (pw as f64) * style.align;
+    let dy = pos.1 - (ph as f64) * style.valign;
     cr.save().ok();
     cr.move_to(dx, dy);
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.set_source_rgba(style.rgba.0, style.rgba.1, style.rgba.2, style.rgba.3);
     pangocairo::functions::show_layout(cr, &layout);
     cr.restore().ok();
-    (w, h)
 }
 
-/// Texte net PangoCairo avec troncature propre (`max_width_px`) pour ne jamais déborder d'une pastille.
-#[allow(clippy::too_many_arguments)]
+/// Texte net PangoCairo avec troncature propre (`max_width_px`).
 pub fn draw_pango_clamped(
     cr: &cairo::Context,
     text: &str,
-    x: f64,
-    y: f64,
+    pos: (f64, f64),
     max_width_px: f64,
-    font: &str,
-    rgba: (f64, f64, f64, f64),
-    valign: f64,
+    style: TextStyle<'_>,
 ) {
     let layout = pangocairo::functions::create_layout(cr);
-    let desc = pango::FontDescription::from_string(font);
+    let desc = pango::FontDescription::from_string(style.font);
     layout.set_font_description(Some(&desc));
     layout.set_text(text);
     layout.set_width((max_width_px.max(10.0) * pango::SCALE as f64) as i32);
     layout.set_ellipsize(pango::EllipsizeMode::End);
     let (_, ph) = layout.pixel_size();
-    let dy = y - (ph as f64) * valign;
+    let dy = pos.1 - (ph as f64) * style.valign;
     cr.save().ok();
-    cr.move_to(x, dy);
-    cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+    cr.move_to(pos.0, dy);
+    cr.set_source_rgba(style.rgba.0, style.rgba.1, style.rgba.2, style.rgba.3);
     pangocairo::functions::show_layout(cr, &layout);
     cr.restore().ok();
 }
@@ -117,35 +176,36 @@ pub fn confirm_alert(
     on_confirm: impl Fn() + 'static,
 ) {
     let dlg = adw::AlertDialog::new(Some(heading), Some(body));
-    dlg.add_response("cancel", t(lang, "Annuler", "Cancel"));
+    dlg.add_response("cancel", tr(lang, "menu.cancel"));
     dlg.add_response("confirm", confirm_label);
     dlg.set_default_response(Some("cancel"));
     dlg.set_close_response("cancel");
-    if destructive {
-        dlg.set_response_appearance("confirm", adw::ResponseAppearance::Destructive);
-    } else {
-        dlg.set_response_appearance("confirm", adw::ResponseAppearance::Suggested);
-    }
-    dlg.connect_response(Some("confirm"), move |_, _| {
-        on_confirm();
-    });
+    dlg.set_response_appearance(
+        "confirm",
+        if destructive {
+            adw::ResponseAppearance::Destructive
+        } else {
+            adw::ResponseAppearance::Suggested
+        },
+    );
+    dlg.connect_response(Some("confirm"), move |_, _| on_confirm());
     dlg.present(Some(parent));
 }
 
-pub const COLOR_PRESETS: &[(&str, [u8; 3])] = &[
-    ("Cyan G HUB", [0, 184, 252]),
-    ("Bleu électrique", [42, 114, 255]),
-    ("Violet G-Shift", [155, 107, 255]),
-    ("Magenta", [236, 72, 153]),
-    ("Rouge", [239, 68, 68]),
-    ("Orange", [249, 115, 22]),
-    ("Ambre", [245, 197, 66]),
-    ("Émeraude", [16, 185, 129]),
-    ("Menthe", [45, 212, 191]),
-    ("Blanc pur", [255, 255, 255]),
+pub const COLOR_PRESETS: &[[u8; 3]] = &[
+    [0, 184, 252],
+    [42, 114, 255],
+    [155, 107, 255],
+    [236, 72, 153],
+    [239, 68, 68],
+    [249, 115, 22],
+    [245, 197, 66],
+    [16, 185, 129],
+    [45, 212, 191],
+    [255, 255, 255],
 ];
 
-/// Sélecteur chromatique fluide (carré Saturation/Luminosité + barre Teinte + presets + Hex).
+/// Sélecteur chromatique fluide (carré SV + barre Teinte + 10 pastilles + Hex).
 pub struct ColorPicker {
     pub root: gtk4::Box,
     hsv: Rc<Cell<(f64, f64, f64)>>,
@@ -163,7 +223,6 @@ impl ColorPicker {
         let syncing = Rc::new(Cell::new(false));
         let on_change = Rc::new(on_change);
 
-        // Carré Saturation × Valeur
         let sv_area = gtk4::DrawingArea::new();
         sv_area.set_content_height(132);
         sv_area.set_hexpand(true);
@@ -193,7 +252,6 @@ impl ColorPicker {
                 let _ = cr.set_source(&grad_v);
                 let _ = cr.paint();
 
-                // Curseur
                 let cx = (sat * w).clamp(7.0, w - 7.0);
                 let cy = ((1.0 - val) * h).clamp(7.0, h - 7.0);
                 cr.arc(cx, cy, 7.0, 0.0, TAU);
@@ -206,7 +264,6 @@ impl ColorPicker {
             });
         }
 
-        // Barre Teinte (Hue)
         let hue_area = gtk4::DrawingArea::new();
         hue_area.set_content_height(16);
         hue_area.set_hexpand(true);
@@ -218,7 +275,7 @@ impl ColorPicker {
                 rounded_rect_path(cr, 0.0, 0.0, w, h, 8.0);
                 cr.clip();
                 let grad = cairo::LinearGradient::new(0.0, 0.0, w, 0.0);
-                for (i, stop) in [
+                for (pos, (r, g, b)) in [
                     (0.0, (1.0, 0.0, 0.0)),
                     (1.0 / 6.0, (1.0, 1.0, 0.0)),
                     (2.0 / 6.0, (0.0, 1.0, 0.0)),
@@ -226,12 +283,8 @@ impl ColorPicker {
                     (4.0 / 6.0, (0.0, 0.0, 1.0)),
                     (5.0 / 6.0, (1.0, 0.0, 1.0)),
                     (1.0, (1.0, 0.0, 0.0)),
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    let _ = i;
-                    grad.add_color_stop_rgb(stop.0, stop.1.0, stop.1.1, stop.1.2);
+                ] {
+                    grad.add_color_stop_rgb(pos, r, g, b);
                 }
                 let _ = cr.set_source(&grad);
                 let _ = cr.paint();
@@ -247,7 +300,6 @@ impl ColorPicker {
             });
         }
 
-        // Ligne Aperçu + Hex
         let hex_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
         let swatch_da = gtk4::DrawingArea::new();
         swatch_da.set_content_width(32);
@@ -275,7 +327,6 @@ impl ColorPicker {
         hex_entry.set_hexpand(true);
         hex_entry.set_text(&rgb_to_hex(initial).to_uppercase());
         hex_entry.set_placeholder_text(Some("#00B8FC"));
-
         hex_row.append(&swatch_da);
         hex_row.append(&hex_entry);
 
@@ -302,49 +353,53 @@ impl ColorPicker {
             })
         };
 
-        // Gestes SV
         let sv_start = Rc::new(Cell::new((0.0, 0.0)));
         let sv_drag = gtk4::GestureDrag::new();
         {
-            let hsv = hsv.clone();
-            let emit = emit.clone();
-            let sv_c = sv_area.clone();
-            let start = sv_start.clone();
+            let (hsv, emit, sv_c, start) = (
+                hsv.clone(),
+                emit.clone(),
+                sv_area.clone(),
+                sv_start.clone(),
+            );
             sv_drag.connect_drag_begin(move |_, x, y| {
                 start.set((x, y));
-                let w = sv_c.width().max(1) as f64;
-                let h = sv_c.height().max(1) as f64;
+                let (w, h) = (sv_c.width().max(1) as f64, sv_c.height().max(1) as f64);
                 let (hu, _, _) = hsv.get();
                 hsv.set((hu, (x / w).clamp(0.0, 1.0), (1.0 - y / h).clamp(0.0, 1.0)));
                 emit(true);
             });
         }
         {
-            let hsv = hsv.clone();
-            let emit = emit.clone();
-            let sv_c = sv_area.clone();
-            let start = sv_start.clone();
+            let (hsv, emit, sv_c, start) = (
+                hsv.clone(),
+                emit.clone(),
+                sv_area.clone(),
+                sv_start.clone(),
+            );
             sv_drag.connect_drag_update(move |_, ox, oy| {
                 let (sx, sy) = start.get();
-                let x = sx + ox;
-                let y = sy + oy;
-                let w = sv_c.width().max(1) as f64;
-                let h = sv_c.height().max(1) as f64;
+                let (w, h) = (sv_c.width().max(1) as f64, sv_c.height().max(1) as f64);
                 let (hu, _, _) = hsv.get();
-                hsv.set((hu, (x / w).clamp(0.0, 1.0), (1.0 - y / h).clamp(0.0, 1.0)));
+                hsv.set((
+                    hu,
+                    ((sx + ox) / w).clamp(0.0, 1.0),
+                    (1.0 - (sy + oy) / h).clamp(0.0, 1.0),
+                ));
                 emit(true);
             });
         }
         sv_area.add_controller(sv_drag);
 
-        // Gestes Hue
         let hue_start = Rc::new(Cell::new(0.0));
         let hue_drag = gtk4::GestureDrag::new();
         {
-            let hsv = hsv.clone();
-            let emit = emit.clone();
-            let hue_c = hue_area.clone();
-            let start = hue_start.clone();
+            let (hsv, emit, hue_c, start) = (
+                hsv.clone(),
+                emit.clone(),
+                hue_area.clone(),
+                hue_start.clone(),
+            );
             hue_drag.connect_drag_begin(move |_, x, _| {
                 start.set(x);
                 let w = hue_c.width().max(1) as f64;
@@ -354,10 +409,12 @@ impl ColorPicker {
             });
         }
         {
-            let hsv = hsv.clone();
-            let emit = emit.clone();
-            let hue_c = hue_area.clone();
-            let start = hue_start.clone();
+            let (hsv, emit, hue_c, start) = (
+                hsv.clone(),
+                emit.clone(),
+                hue_area.clone(),
+                hue_start.clone(),
+            );
             hue_drag.connect_drag_update(move |_, ox, _| {
                 let x = start.get() + ox;
                 let w = hue_c.width().max(1) as f64;
@@ -368,11 +425,8 @@ impl ColorPicker {
         }
         hue_area.add_controller(hue_drag);
 
-        // Saisie Hex
         {
-            let hsv = hsv.clone();
-            let emit = emit.clone();
-            let syncing = syncing.clone();
+            let (hsv, emit, syncing) = (hsv.clone(), emit.clone(), syncing.clone());
             hex_entry.connect_changed(move |e| {
                 if syncing.get() {
                     return;
@@ -384,19 +438,17 @@ impl ColorPicker {
             });
         }
 
-        // Grille de 10 couleurs rapides
         let swatches = gtk4::FlowBox::new();
         swatches.set_selection_mode(gtk4::SelectionMode::None);
         swatches.set_max_children_per_line(10);
         swatches.set_column_spacing(6);
         swatches.set_row_spacing(6);
-        for &(name, rgb) in COLOR_PRESETS {
+        for &rgb in COLOR_PRESETS {
             let btn = gtk4::Button::new();
             btn.add_css_class("color-swatch");
-            btn.set_tooltip_text(Some(name));
+            btn.set_tooltip_text(Some(&rgb_to_hex(rgb).to_uppercase()));
             btn.set_child(Some(&color_dot(rgb, 20)));
-            let hsv_c = hsv.clone();
-            let emit_c = emit.clone();
+            let (hsv_c, emit_c) = (hsv.clone(), emit.clone());
             btn.connect_clicked(move |_| {
                 hsv_c.set(rgb_to_hsv(rgb));
                 emit_c(true);
@@ -431,7 +483,7 @@ impl ColorPicker {
     }
 }
 
-/// Piste DPI interactive à losanges façon Logitech G HUB (glisser, cliquer pour sélectionner/ajouter).
+/// Piste DPI interactive à losanges façon Logitech G HUB.
 pub struct DpiTrack {
     pub area: gtk4::DrawingArea,
 }
@@ -473,12 +525,10 @@ impl DpiTrack {
                 let track_y = 36.0;
                 let pad = 20.0;
 
-                // Rail de fond
                 rounded_rect_path(cr, pad, track_y - 2.5, (w - pad * 2.0).max(1.0), 5.0, 2.5);
                 cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
                 let _ = cr.fill();
 
-                // Repères gradués
                 for tick in [400u16, 800, 1600, 3200, 6400, 12800, 25600] {
                     if tick < range[0] || tick > range[1] {
                         continue;
@@ -501,12 +551,13 @@ impl DpiTrack {
                     draw_pango(
                         cr,
                         &label,
-                        tx,
-                        h - 8.0,
-                        "Sans 8",
-                        (0.75, 0.78, 0.84, 0.55),
-                        0.5,
-                        0.5,
+                        (tx, h - 8.0),
+                        TextStyle {
+                            font: "Sans 8",
+                            rgba: (0.75, 0.78, 0.84, 0.55),
+                            align: 0.5,
+                            valign: 0.5,
+                        },
                     );
                 }
 
@@ -525,7 +576,6 @@ impl DpiTrack {
                         let is_shf = i == shf;
                         let is_drag = drag_c.get() == Some(i);
 
-                        // Losange G HUB
                         let sz = if is_act || is_drag { 9.5 } else { 7.5 };
                         cr.new_path();
                         cr.move_to(cx, track_y - sz);
@@ -535,9 +585,9 @@ impl DpiTrack {
                         cr.close_path();
 
                         if is_shf {
-                            cr.set_source_rgb(0.96, 0.77, 0.26); // Ambre Shift
+                            cr.set_source_rgb(0.96, 0.77, 0.26);
                         } else if is_def || is_act {
-                            cr.set_source_rgb(0.0, 0.72, 0.99); // Cyan G HUB
+                            cr.set_source_rgb(0.0, 0.72, 0.99);
                         } else {
                             cr.set_source_rgb(0.45, 0.50, 0.58);
                         }
@@ -547,23 +597,21 @@ impl DpiTrack {
                             cr.set_source_rgb(1.0, 1.0, 1.0);
                             cr.set_line_width(2.0);
                             let _ = cr.stroke();
+                            draw_pango(
+                                cr,
+                                &dpi.to_string(),
+                                (cx, 13.0),
+                                TextStyle {
+                                    font: "Monospace Bold 9.5",
+                                    rgba: (0.95, 0.97, 1.0, 0.96),
+                                    align: 0.5,
+                                    valign: 0.5,
+                                },
+                            );
                         } else {
                             cr.set_source_rgba(0.05, 0.06, 0.08, 0.85);
                             cr.set_line_width(1.2);
                             let _ = cr.stroke();
-                        }
-
-                        if is_act || is_drag {
-                            draw_pango(
-                                cr,
-                                &dpi.to_string(),
-                                cx,
-                                13.0,
-                                "Monospace Bold 9.5",
-                                (0.95, 0.97, 1.0, 0.96),
-                                0.5,
-                                0.5,
-                            );
                         }
                     }
                 }
@@ -572,11 +620,13 @@ impl DpiTrack {
 
         let drag = gtk4::GestureDrag::new();
         {
-            let st = state.clone();
-            let drag_c = dragging.clone();
-            let sx = drag_start_x.clone();
-            let area_c = area.clone();
-            let cb = on_change.clone();
+            let (st, drag_c, sx, area_c, cb) = (
+                state.clone(),
+                dragging.clone(),
+                drag_start_x.clone(),
+                area.clone(),
+                on_change.clone(),
+            );
             drag.connect_drag_begin(move |_, x, _| {
                 sx.set(x);
                 let w = area_c.width().max(1) as f64;
@@ -593,11 +643,7 @@ impl DpiTrack {
                             da.total_cmp(&db)
                         })
                         .and_then(|(i, &d)| {
-                            if (dpi_to_x(d, range, w) - x).abs() <= 18.0 {
-                                Some(i)
-                            } else {
-                                None
-                            }
+                            ((dpi_to_x(d, range, w) - x).abs() <= 18.0).then_some(i)
                         })
                 });
                 if let Some(idx) = hit {
@@ -612,20 +658,20 @@ impl DpiTrack {
             });
         }
         {
-            let st = state.clone();
-            let drag_c = dragging.clone();
-            let sx = drag_start_x.clone();
-            let area_c = area.clone();
-            let cb = on_change.clone();
+            let (st, drag_c, sx, area_c, cb) = (
+                state.clone(),
+                dragging.clone(),
+                drag_start_x.clone(),
+                area.clone(),
+                on_change.clone(),
+            );
             drag.connect_drag_update(move |_, ox, _| {
                 let Some(idx) = drag_c.get() else {
                     return;
                 };
                 let w = area_c.width().max(1) as f64;
-                let x = sx.get() + ox;
                 let mut s = st.borrow_mut();
-                let range = s.dpi_range();
-                let val = x_to_dpi(x, range, w);
+                let val = x_to_dpi(sx.get() + ox, s.dpi_range(), w);
                 if let Some(p) = s.draft.as_mut()
                     && idx < p.dpi.len()
                     && p.dpi[idx] != val
@@ -640,8 +686,7 @@ impl DpiTrack {
             });
         }
         {
-            let drag_c = dragging.clone();
-            let area_c = area.clone();
+            let (drag_c, area_c) = (dragging.clone(), area.clone());
             drag.connect_drag_end(move |_, _, _| {
                 drag_c.set(None);
                 area_c.queue_draw();
