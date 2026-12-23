@@ -543,7 +543,7 @@ impl LightingPage {
                     "Cliquez un palier pour choisir sa couleur associée.",
                 ));
                 let default_colors = ["#ff2a2a", "#ffd400", "#3ddc84", "#14b4ff", "#a040ff"];
-                let count = dpi_levels.len().max(1).min(5);
+                let count = dpi_levels.len().clamp(1, 5);
                 for i in 0..count {
                     let dpi_val = dpi_levels.get(i).copied().unwrap_or(800);
                     let hex = live_opts["dpi"]["colors"][i]

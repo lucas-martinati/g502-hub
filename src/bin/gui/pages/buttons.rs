@@ -12,7 +12,10 @@ use libadwaita::prelude::*;
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
 
-const COMMAND_GROUPS: &[(&str, &str, &[(&str, &str, &str)])] = &[
+type CommandEntry = (&'static str, &'static str, &'static str);
+type CommandGroup = (&'static str, &'static str, &'static [CommandEntry]);
+
+const COMMAND_GROUPS: &[CommandGroup] = &[
     (
         "Souris",
         "Mouse",

@@ -213,7 +213,7 @@ pub struct UpdateProgress {
 }
 
 pub enum Reply {
-    Snapshot(Result<Snapshot, String>),
+    Snapshot(Box<Result<Snapshot, String>>),
     Action {
         method: String,
         result: Result<Value, String>,
@@ -308,7 +308,7 @@ impl AppState {
                     let parsed = res.and_then(|v| {
                         serde_json::from_value::<Snapshot>(v).map_err(|e| e.to_string())
                     });
-                    let _ = worker_rep.send(Reply::Snapshot(parsed));
+                    let _ = worker_rep.send(Reply::Snapshot(Box::new(parsed)));
                 } else {
                     let _ = worker_rep.send(Reply::Action {
                         method,
@@ -626,50 +626,52 @@ impl AppState {
         while let Ok(rep) = self.rx.try_recv() {
             changed = true;
             match rep {
-                Reply::Snapshot(Ok(s)) => {
-                    let was_connected = self.snap.connected;
-                    let slot_changed = s.slot != self.snap.slot;
-                    if !s.context.app.is_empty() {
-                        parity::remember(&mut self.seen_apps, &s.context.app);
-                    }
-                    for m in &s.context.media {
-                        if !m.title.is_empty() {
-                            parity::remember(&mut self.seen_media, &m.title);
-                        } else if !m.player.is_empty() {
-                            parity::remember(&mut self.seen_media, &m.player);
+                Reply::Snapshot(res) => match *res {
+                    Ok(s) => {
+                        let was_connected = self.snap.connected;
+                        let slot_changed = s.slot != self.snap.slot;
+                        if !s.context.app.is_empty() {
+                            parity::remember(&mut self.seen_apps, &s.context.app);
                         }
-                    }
-                    if !self.editing_rule && !self.macro_dirty {
-                        self.settings = s.settings.clone();
-                    }
-                    let live_on = s.settings["live"]["on"].as_bool().unwrap_or(false);
-                    if !was_connected && live_on {
-                        self.light_mode = 1;
-                    }
-                    self.snap = s;
-                    if self.snap.connected {
-                        if !was_connected || (!self.dirty && !self.pending_write && slot_changed) {
-                            self.slot = self.snap.slot.max(1);
-                            self.load_draft();
-                        } else if self.draft.is_none() {
-                            self.slot = self.snap.slot.max(1);
-                            self.load_draft();
+                        for m in &s.context.media {
+                            if !m.title.is_empty() {
+                                parity::remember(&mut self.seen_media, &m.title);
+                            } else if !m.player.is_empty() {
+                                parity::remember(&mut self.seen_media, &m.player);
+                            }
                         }
-                        if !self.dirty && !self.pending_write && !self.write_failed {
-                            self.status_failed = false;
-                            self.status_message = "Prêt".into();
+                        if !self.editing_rule && !self.macro_dirty {
+                            self.settings = s.settings.clone();
                         }
-                    } else {
-                        self.status_message = "Souris déconnectée".into();
+                        let live_on = s.settings["live"]["on"].as_bool().unwrap_or(false);
+                        if !was_connected && live_on {
+                            self.light_mode = 1;
+                        }
+                        self.snap = s;
+                        if self.snap.connected {
+                            if !was_connected
+                                || (!self.dirty && !self.pending_write && slot_changed)
+                                || self.draft.is_none()
+                            {
+                                self.slot = self.snap.slot.max(1);
+                                self.load_draft();
+                            }
+                            if !self.dirty && !self.pending_write && !self.write_failed {
+                                self.status_failed = false;
+                                self.status_message = "Prêt".into();
+                            }
+                        } else {
+                            self.status_message = "Souris déconnectée".into();
+                        }
+                        self.bump();
                     }
-                    self.bump();
-                }
-                Reply::Snapshot(Err(e)) => {
-                    self.snap.connected = false;
-                    self.status_failed = true;
-                    self.status_message = format!("Service indisponible : {e}");
-                    self.bump();
-                }
+                    Err(e) => {
+                        self.snap.connected = false;
+                        self.status_failed = true;
+                        self.status_message = format!("Service indisponible : {e}");
+                        self.bump();
+                    }
+                },
                 Reply::Action { method, result } => {
                     match method.as_str() {
                         "write_profile" => {

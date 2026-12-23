@@ -138,7 +138,8 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
     window.set_content(Some(&toast_overlay));
 
     // Refresh dispatcher (rempli une fois les vues créées)
-    let refresh_slot: Rc<RefCell<Option<Rc<dyn Fn()>>>> = Rc::new(RefCell::new(None));
+    type RefreshSlot = Rc<RefCell<Option<Rc<dyn Fn()>>>>;
+    let refresh_slot: RefreshSlot = Rc::new(RefCell::new(None));
     let trigger_refresh: Rc<dyn Fn()> = {
         let slot = refresh_slot.clone();
         Rc::new(move || {
@@ -765,8 +766,10 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
             if recording {
                 if let Some(kname) = gdk_key_name(keyval) {
                     let mut s = st.borrow_mut();
-                    if !s.record_keys.contains_key(&keycode) {
-                        s.record_keys.insert(keycode, kname.clone());
+                    if let std::collections::hash_map::Entry::Vacant(e) =
+                        s.record_keys.entry(keycode)
+                    {
+                        e.insert(kname.clone());
                         let now = Instant::now();
                         let elapsed_ms = s
                             .record_at

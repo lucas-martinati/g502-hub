@@ -42,6 +42,7 @@ pub fn color_dot(rgb: [u8; 3], size: i32) -> gtk4::DrawingArea {
 }
 
 /// Texte net PangoCairo (crénage et antialiasing natifs, jamais l'API toy de Cairo).
+#[allow(clippy::too_many_arguments)]
 pub fn draw_pango(
     cr: &cairo::Context,
     text: &str,
