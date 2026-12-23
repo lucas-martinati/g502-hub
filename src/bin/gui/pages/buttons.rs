@@ -1,4 +1,4 @@
-//! Onglet Assignations des boutons (clic direct + glisser-déposer natif GTK4).
+//! Onglet Assignations des boutons (clic direct + glisser-déposer + Toggle + F13–F24).
 use crate::{
     i18n::{assignment_label, button_name, shortcut_label, tr},
     state::{BUTTON_SHORT_TAGS, SharedState, new_macro_for},
@@ -8,7 +8,7 @@ use g502_hub::{input, parity};
 use gtk4::{gdk, glib, prelude::*};
 use libadwaita as adw;
 use libadwaita::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
 type CommandItem = (&'static str, &'static str);
@@ -56,13 +56,38 @@ const COMMAND_GROUPS: &[CommandGroup] = &[
 ];
 
 const MEDIA_ITEMS: &[CommandItem] = &[
-    ("media:play", "bind.media:play"),
-    ("media:next", "bind.media:next"),
-    ("media:prev", "bind.media:prev"),
+    ("media:play-pause", "bind.media:play-pause"),
+    ("media:next-track", "bind.media:next-track"),
+    ("media:prev-track", "bind.media:prev-track"),
     ("media:stop", "bind.media:stop"),
-    ("media:vol-up", "bind.media:vol-up"),
-    ("media:vol-down", "bind.media:vol-down"),
+    ("media:volume-up", "bind.media:volume-up"),
+    ("media:volume-down", "bind.media:volume-down"),
     ("media:mute", "bind.media:mute"),
+    ("media:browser-back", "bind.media:browser-back"),
+    ("media:browser-forward", "bind.media:browser-forward"),
+    ("media:browser-refresh", "bind.media:browser-refresh"),
+    ("media:browser-home", "bind.media:browser-home"),
+    ("media:browser-search", "bind.media:browser-search"),
+    ("media:file-browser", "bind.media:file-browser"),
+    ("media:calculator", "bind.media:calculator"),
+    ("media:mail", "bind.media:mail"),
+    ("media:brightness-up", "bind.media:brightness-up"),
+    ("media:brightness-down", "bind.media:brightness-down"),
+];
+
+const EXTRA_FKEYS: &[(&str, &str)] = &[
+    ("key:f13", "F13"),
+    ("key:f14", "F14"),
+    ("key:f15", "F15"),
+    ("key:f16", "F16"),
+    ("key:f17", "F17"),
+    ("key:f18", "F18"),
+    ("key:f19", "F19"),
+    ("key:f20", "F20"),
+    ("key:f21", "F21"),
+    ("key:f22", "F22"),
+    ("key:f23", "F23"),
+    ("key:f24", "F24"),
 ];
 
 pub fn assign_binding_to(
@@ -119,7 +144,7 @@ fn commit_assign(state: &SharedState, btn_idx: usize, value: String) {
                 "slot": slot,
                 "layer": layer,
                 "button": btn_idx,
-                "macro_id": macro_id,
+                "id": macro_id,
             }),
         );
         st.notify("success", tr(lang, "buttons.macro_assigned"));
@@ -139,7 +164,18 @@ fn commit_assign(state: &SharedState, btn_idx: usize, value: String) {
                 "slot": slot,
                 "layer": layer,
                 "button": btn_idx,
-                "macro_id": serde_json::Value::Null,
+                "id": Value::Null,
+            }),
+        );
+    }
+    if parity::toggle_on(&st.settings, slot, layer, btn_idx).is_some() {
+        st.send(
+            "assign_toggle",
+            json!({
+                "slot": slot,
+                "layer": layer,
+                "button": btn_idx,
+                "binding": Value::Null,
             }),
         );
     }
@@ -201,6 +237,7 @@ impl ButtonsPage {
             return;
         }
         let lang = st.lang;
+        let slot = st.slot;
         let layer = st.layer;
         let btn = st.selected_button;
         let cat = st.button_category;
@@ -211,20 +248,19 @@ impl ButtonsPage {
         let friendly = assignment_label(
             lang,
             &st.settings,
-            st.slot,
+            slot,
             layer,
             btn,
             &current_raw,
             &st.typing,
         );
-        let macro_sel = parity::macro_on(&st.settings, st.slot, layer, btn, &current_raw);
+        let macro_sel = parity::macro_on(&st.settings, slot, layer, btn, &current_raw);
+        let toggle_sel = parity::toggle_on(&st.settings, slot, layer, btn);
         let macros = st.settings["macros"].as_array().cloned().unwrap_or_default();
         let typing = st.typing.clone();
 
         let sig = format!(
-            "{:?}|{layer}|{btn}|{cat}|{query}|{capturing}|{current_raw}|{friendly}|{has_gshift}|{:?}|{}",
-            lang,
-            macro_sel,
+            "{lang:?}|{slot}|{layer}|{btn}|{cat}|{query}|{capturing}|{current_raw}|{friendly}|{has_gshift}|{macro_sel:?}|{toggle_sel:?}|{}",
             macros.len()
         );
         drop(st);
@@ -335,6 +371,71 @@ impl ButtonsPage {
         cur_row.append(&keycap_label(&friendly));
         hero.append(&cur_row);
 
+        // Mode Toggle pour n'importe quelle touche ou clic souris (sauf G1 couche principale)
+        let effective_binding = toggle_sel.as_deref().unwrap_or(&current_raw);
+        let can_toggle = !(layer == 0 && btn == 0)
+            && macro_sel.is_none()
+            && (toggle_sel.is_some() || input::is_toggleable(effective_binding));
+        if can_toggle {
+            let t_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
+            t_row.set_margin_top(4);
+            let t_col = gtk4::Box::new(gtk4::Orientation::Vertical, 1);
+            t_col.set_hexpand(true);
+            let t_lbl = gtk4::Label::new(Some(tr(lang, "buttons.toggle_label")));
+            t_lbl.set_xalign(0.0);
+            t_lbl.add_css_class("heading");
+            let t_sub = gtk4::Label::new(Some(tr(lang, "buttons.toggle_desc")));
+            t_sub.set_xalign(0.0);
+            t_sub.set_wrap(true);
+            t_sub.add_css_class("caption");
+            t_sub.add_css_class("dim-label");
+            t_col.append(&t_lbl);
+            t_col.append(&t_sub);
+
+            let sw = gtk4::Switch::new();
+            sw.set_active(toggle_sel.is_some());
+            sw.set_valign(gtk4::Align::Center);
+            let (s, cb, bind_str) = (
+                state.clone(),
+                on_change.clone(),
+                effective_binding.to_string(),
+            );
+            sw.connect_state_set(move |_, active| {
+                let mut st = s.borrow_mut();
+                let l = st.lang;
+                if active {
+                    st.send(
+                        "assign_toggle",
+                        json!({
+                            "slot": slot,
+                            "layer": layer,
+                            "button": btn,
+                            "binding": bind_str,
+                        }),
+                    );
+                    st.notify("success", tr(l, "buttons.toggle_on"));
+                } else {
+                    st.send(
+                        "assign_toggle",
+                        json!({
+                            "slot": slot,
+                            "layer": layer,
+                            "button": btn,
+                            "binding": Value::Null,
+                            "restore": bind_str,
+                        }),
+                    );
+                    st.notify("info", tr(l, "buttons.toggle_off"));
+                }
+                drop(st);
+                cb();
+                glib::Propagation::Proceed
+            });
+            t_row.append(&t_col);
+            t_row.append(&sw);
+            hero.append(&t_row);
+        }
+
         let hint = gtk4::Label::new(Some(tr(lang, "buttons.drag_hint")));
         hint.set_xalign(0.0);
         hint.add_css_class("drag-hint");
@@ -342,6 +443,7 @@ impl ButtonsPage {
         self.hero_box.append(&hero);
 
         clear_box(&self.body);
+        let active_binding = toggle_sel.as_deref().unwrap_or(&current_raw);
         let make_row = |label: &str, right_pill: Option<&str>, selected: bool, value: String| {
             let row = gtk4::ListBoxRow::new();
             row.add_css_class("assign-row");
@@ -410,7 +512,7 @@ impl ButtonsPage {
                         list.append(&make_row(
                             label,
                             None,
-                            macro_sel.is_none() && current_raw == code,
+                            macro_sel.is_none() && active_binding == code,
                             code.to_string(),
                         ));
                         found += 1;
@@ -423,13 +525,24 @@ impl ButtonsPage {
                     list.append(&make_row(
                         label,
                         None,
-                        macro_sel.is_none() && current_raw == code,
+                        macro_sel.is_none() && active_binding == code,
                         code.to_string(),
                     ));
                     found += 1;
                 }
             }
-            for &(combo, en_label) in parity::SHORTCUTS {
+            for &(raw, lbl) in EXTRA_FKEYS {
+                if lbl.to_lowercase().contains(&query) || raw.contains(&query) {
+                    list.append(&make_row(
+                        lbl,
+                        Some(lbl),
+                        macro_sel.is_none() && active_binding == raw,
+                        raw.to_string(),
+                    ));
+                    found += 1;
+                }
+            }
+            for &(en_label, combo) in parity::SHORTCUTS {
                 let raw = parity::shortcut_binding(combo, &typing);
                 let disp = parity::friendly_binding(&raw, &typing);
                 let label = shortcut_label(lang, en_label);
@@ -440,7 +553,7 @@ impl ButtonsPage {
                     list.append(&make_row(
                         &label,
                         Some(&disp),
-                        macro_sel.is_none() && current_raw == raw,
+                        macro_sel.is_none() && active_binding == raw,
                         raw,
                     ));
                     found += 1;
@@ -503,7 +616,7 @@ impl ButtonsPage {
                         list.append(&make_row(
                             tr(lang, key),
                             None,
-                            macro_sel.is_none() && current_raw == code,
+                            macro_sel.is_none() && active_binding == code,
                             code.to_string(),
                         ));
                     }
@@ -537,19 +650,52 @@ impl ButtonsPage {
                 }
                 self.body.append(&cap_btn);
 
+                // Touches fonction étendues F13–F24
+                let fgrp = adw::PreferencesGroup::new();
+                fgrp.set_title(tr(lang, "buttons.extra_keys"));
+                fgrp.set_description(Some(tr(lang, "buttons.extra_keys_hint")));
+                let fgrid = gtk4::FlowBox::new();
+                fgrid.set_selection_mode(gtk4::SelectionMode::None);
+                fgrid.set_min_children_per_line(4);
+                fgrid.set_max_children_per_line(4);
+                fgrid.set_column_spacing(6);
+                fgrid.set_row_spacing(6);
+                fgrid.set_homogeneous(true);
+                for &(raw, lbl) in EXTRA_FKEYS {
+                    let b = gtk4::Button::with_label(lbl);
+                    b.add_css_class("mono");
+                    if macro_sel.is_none() && active_binding == raw {
+                        b.add_css_class("suggested-action");
+                    }
+                    let (s, p, cb) = (state.clone(), parent.clone(), on_change.clone());
+                    b.connect_clicked(move |_| {
+                        let cur_btn = s.borrow().selected_button;
+                        assign_binding_to(&s, &p, cur_btn, raw.to_string(), &cb);
+                    });
+                    let drag = gtk4::DragSource::new();
+                    drag.set_actions(gdk::DragAction::COPY);
+                    drag.connect_prepare(move |_, _, _| {
+                        Some(gdk::ContentProvider::for_value(&glib::Value::from(raw)))
+                    });
+                    b.add_controller(drag);
+                    fgrid.insert(&b, -1);
+                }
+                fgrp.add(&fgrid);
+                self.body.append(&fgrp);
+
                 let grp = adw::PreferencesGroup::new();
                 grp.set_title(tr(lang, "buttons.common_shortcuts"));
                 let list = gtk4::ListBox::new();
                 list.add_css_class("boxed-list");
                 list.set_selection_mode(gtk4::SelectionMode::None);
-                for &(combo, en_label) in parity::SHORTCUTS {
+                for &(en_label, combo) in parity::SHORTCUTS {
                     let raw = parity::shortcut_binding(combo, &typing);
                     let disp = parity::friendly_binding(&raw, &typing);
                     let label = shortcut_label(lang, en_label);
                     list.append(&make_row(
                         &label,
                         Some(&disp),
-                        macro_sel.is_none() && current_raw == raw,
+                        macro_sel.is_none() && active_binding == raw,
                         raw,
                     ));
                 }
@@ -566,7 +712,7 @@ impl ButtonsPage {
                     list.append(&make_row(
                         tr(lang, key),
                         None,
-                        macro_sel.is_none() && current_raw == code,
+                        macro_sel.is_none() && active_binding == code,
                         code.to_string(),
                     ));
                 }
@@ -584,6 +730,7 @@ impl ButtonsPage {
                         st.selected_macro_id = m["id"].as_str().map(str::to_owned);
                         st.macro_draft = Some(m);
                         st.macro_dirty = true;
+                        st.macro_phase = 0;
                         st.selected_macro_step = None;
                         st.tab = "macros".into();
                         drop(st);

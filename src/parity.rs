@@ -105,20 +105,39 @@ pub fn relevel(profile: &mut Profile, values: &[(usize, u16)], active: usize) ->
     find(active).unwrap_or(default)
 }
 pub fn macro_size(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Option<usize>> {
-    ensure!(
-        m["steps"].as_array().is_some_and(|s| !s.is_empty()),
-        "Add at least one step."
-    );
+    let mode = input::normalize_macro_mode(m["mode"].as_str().unwrap_or("once"));
+    let total_steps = m["steps"].as_array().map_or(0, Vec::len)
+        + if mode == "sequence" {
+            m["hold_steps"].as_array().map_or(0, Vec::len)
+                + m["release_steps"].as_array().map_or(0, Vec::len)
+        } else {
+            0
+        };
+    ensure!(total_steps > 0, "Add at least one step.");
     let events = input::expand(m, typing)?;
     if m["target"] == "mouse" {
         ensure!(
-            m["mode"].as_str().unwrap_or("once") == "once",
+            mode == "once",
             "Macros saved on the mouse play once per press"
         );
         Ok(Some(input::onboard_macro(&events)?.len()))
     } else {
         Ok(None)
     }
+}
+pub fn all_templates() -> Vec<Value> {
+    let mut out = templates();
+    out.insert(
+        4,
+        json!({"name":"Spotify album colors","trigger":"media","value":"spotify","lighting":"art","color":"#1db954","period_ms":4000,"slot":null,"enabled":true}),
+    );
+    out
+}
+pub fn toggle_on(settings: &Value, slot: usize, layer: usize, button: usize) -> Option<String> {
+    settings["app_toggles"][format!("{slot}:{layer}:{button}")]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned)
 }
 pub fn templates() -> Vec<Value> {
     [("YouTube", "media", "youtube", "color", "#ff0000"), ("Netflix", "media", "netflix", "color", "#e50914"),

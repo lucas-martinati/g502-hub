@@ -1092,7 +1092,8 @@ pub struct Live {
     current: Colors,
     have_current: bool,
     hue: f32,
-    art: HashMap<String, Colors>,
+    art: Arc<Mutex<HashMap<String, Option<Colors>>>>,
+    art_order: Vec<String>,
 }
 impl Default for Live {
     fn default() -> Self {
@@ -1108,26 +1109,129 @@ impl Default for Live {
             current: [[0.; 3]; 2],
             have_current: false,
             hue: 0.,
-            art: HashMap::new(),
+            art: Arc::new(Mutex::new(HashMap::new())),
+            art_order: Vec::new(),
         }
     }
 }
-impl Live {
-    fn art(&mut self, game: Option<&Game>) -> Option<Colors> {
-        let path = game?.art.as_ref()?;
-        let key = path.to_string_lossy().into_owned();
-        if let Some(c) = self.art.get(&key) {
-            return Some(*c);
+
+fn decode_file_url(url: &str) -> String {
+    let raw = url
+        .strip_prefix("file://localhost")
+        .or_else(|| url.strip_prefix("file://"))
+        .unwrap_or(url);
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
+            && let Ok(val) = u8::from_str_radix(hex_str, 16)
+        {
+            out.push(val);
+            i += 3;
+            continue;
         }
-        let image = image::open(path)
-            .ok()?
-            .resize_exact(96, 54, image::imageops::FilterType::Triangle)
-            .to_rgb8();
-        let pixels: Vec<_> = image.pixels().map(|p| p.0).collect();
-        let [main, second] = palette(&pixels);
-        let c = [second, main];
-        self.art.insert(key, c);
-        Some(c)
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn palette_from_image(img: image::DynamicImage) -> Colors {
+    let rgb = img
+        .resize_exact(96, 54, image::imageops::FilterType::Triangle)
+        .to_rgb8();
+    let pixels: Vec<_> = rgb.pixels().map(|p| p.0).collect();
+    let [main, second] = palette(&pixels);
+    [second, main]
+}
+
+fn art_source_for(rule: Option<&Value>, ctx: &Context) -> Option<String> {
+    if let Some(m) = rule.and_then(|r| crate::context::matching_media(r, ctx))
+        && !m.art_url.is_empty()
+    {
+        return Some(m.art_url.clone());
+    }
+    if let Some(path) = ctx.game.as_ref().and_then(|g| g.art.as_ref()) {
+        return Some(path.to_string_lossy().into_owned());
+    }
+    ctx.media
+        .iter()
+        .find(|m| m.status == "Playing" && !m.art_url.is_empty())
+        .map(|m| m.art_url.clone())
+}
+
+impl Live {
+    pub fn screen_preview(&self) -> Option<Vec<u8>> {
+        if self.kind != "screen" {
+            return None;
+        }
+        let data = self.capture.as_ref()?.data.lock().unwrap();
+        if data.frame.len() < 64 * 36 * 3 {
+            return None;
+        }
+        let mut out = Vec::with_capacity(32 * 18 * 3);
+        for y in 0..18 {
+            for x in 0..32 {
+                let i = ((y * 2) * 64 + (x * 2)) * 3;
+                out.extend_from_slice(&data.frame[i..i + 3]);
+            }
+        }
+        Some(out)
+    }
+
+    fn art_colors(&mut self, source: &str) -> (Option<Colors>, bool) {
+        if source.is_empty() {
+            return (None, false);
+        }
+        let cached = self.art.lock().unwrap().get(source).cloned();
+        if let Some(entry) = cached {
+            let waiting =
+                entry.is_none() && (source.starts_with("https://") || source.starts_with("http://"));
+            return (entry, waiting);
+        }
+
+        self.art_order.push(source.to_string());
+        if self.art_order.len() > 32 {
+            let oldest = self.art_order.remove(0);
+            self.art.lock().unwrap().remove(&oldest);
+        }
+
+        if source.starts_with("https://") || source.starts_with("http://") {
+            self.art.lock().unwrap().insert(source.to_string(), None);
+            let cache = self.art.clone();
+            let url = source.to_string();
+            thread::spawn(move || {
+                let colors = Command::new("curl")
+                    .args([
+                        "-fsSL",
+                        "--max-time",
+                        "8",
+                        "--max-filesize",
+                        "8388608",
+                        &url,
+                    ])
+                    .output()
+                    .ok()
+                    .filter(|o| o.status.success())
+                    .and_then(|o| image::load_from_memory(&o.stdout).ok())
+                    .map(palette_from_image);
+                cache.lock().unwrap().insert(url, colors);
+            });
+            return (None, true);
+        }
+
+        let path = decode_file_url(source);
+        let colors = image::open(&path).ok().map(palette_from_image);
+        self.art.lock().unwrap().insert(source.to_string(), colors);
+        (colors, false)
+    }
+
+    fn art(&mut self, game: Option<&Game>) -> Option<Colors> {
+        let path = game?.art.as_ref()?.to_string_lossy().into_owned();
+        self.art_colors(&path).0
     }
     pub fn choose_screen(&mut self) {
         self.capture = None;
@@ -1221,9 +1325,20 @@ impl Live {
                 let index = levels.iter().position(|&i| i == dpi)?;
                 [rgb_hex(options["colors"][index].as_str().unwrap_or("#14b4ff")); 2]
             }
-            "art" => self.art(ctx.game.as_ref()).unwrap_or(
-                [rgb_hex(rule.and_then(|r| r["color"].as_str()).unwrap_or("#14b4ff")); 2],
-            ),
+            "art" => {
+                if let Some(src) = art_source_for(rule, ctx) {
+                    let (colors, waiting) = self.art_colors(&src);
+                    if let Some(c) = colors {
+                        c
+                    } else if waiting && self.have_current {
+                        self.current
+                    } else {
+                        [rgb_hex(rule.and_then(|r| r["color"].as_str()).unwrap_or("#14b4ff")); 2]
+                    }
+                } else {
+                    [rgb_hex(rule.and_then(|r| r["color"].as_str()).unwrap_or("#14b4ff")); 2]
+                }
+            }
             "game" => self
                 .game
                 .as_ref()

@@ -1,10 +1,10 @@
-//! Studio Macros façon Logitech G HUB.
+//! Studio Macros façon Logitech G HUB (Once, Held, Toggle, Séquence 3 phases & hold_ms).
 use crate::{
     i18n::{Lang, tr, tr_fmt},
-    state::{SharedState, make_id, new_macro_for},
+    state::{SharedState, macro_phase_key, make_id, new_macro_for},
     widgets::{clear_box, confirm_alert, icon_button, radio_group},
 };
-use g502_hub::parity;
+use g502_hub::{input, parity};
 use gtk4::prelude::*;
 use libadwaita as adw;
 use libadwaita::prelude::*;
@@ -13,17 +13,18 @@ use std::{cell::RefCell, rc::Rc};
 
 const MACRO_MODES: &[(&str, &str, &str)] = &[
     ("once", "macros.mode_once", "macros.mode_once_desc"),
-    ("while_held", "macros.mode_held", "macros.mode_held_desc"),
+    ("while-held", "macros.mode_held", "macros.mode_held_desc"),
     ("toggle", "macros.mode_toggle", "macros.mode_toggle_desc"),
+    ("sequence", "macros.mode_seq", "macros.mode_seq_desc"),
 ];
 
 const MEDIA_KEYS: &[(&str, &str)] = &[
-    ("play", "bind.media:play"),
-    ("next", "bind.media:next"),
-    ("prev", "bind.media:prev"),
+    ("play-pause", "bind.media:play-pause"),
+    ("next-track", "bind.media:next-track"),
+    ("prev-track", "bind.media:prev-track"),
     ("stop", "bind.media:stop"),
-    ("vol-up", "bind.media:vol-up"),
-    ("vol-down", "bind.media:vol-down"),
+    ("volume-up", "bind.media:volume-up"),
+    ("volume-down", "bind.media:volume-down"),
     ("mute", "bind.media:mute"),
 ];
 
@@ -38,6 +39,23 @@ const CLICK_BTNS: &[(&str, &str)] = &[
     ("right", "macros.click_right"),
     ("middle", "macros.click_middle"),
 ];
+
+struct HeaderCtx<'a> {
+    lang: Lang,
+    m: &'a Value,
+    dirty: bool,
+    exists_saved: bool,
+    can_save: bool,
+}
+
+struct TimelineCtx<'a> {
+    lang: Lang,
+    m: &'a Value,
+    phase: usize,
+    sel_step: Option<usize>,
+    recording: bool,
+    cap_step: Option<usize>,
+}
 
 struct StepCtx<'a> {
     lang: Lang,
@@ -125,7 +143,7 @@ impl MacrosPage {
         parent: &gtk4::Widget,
         on_change: &Rc<dyn Fn()>,
     ) {
-        let (lang, macros, sel_id, draft, dirty, sel_step, recording, cap_step, typing) = {
+        let (lang, macros, sel_id, draft, dirty, phase, sel_step, recording, cap_step, typing) = {
             let st = state.borrow();
             (
                 st.lang,
@@ -133,6 +151,7 @@ impl MacrosPage {
                 st.selected_macro_id.clone(),
                 st.macro_draft.clone(),
                 st.macro_dirty,
+                st.macro_phase,
                 st.selected_macro_step,
                 st.recording,
                 st.capture_step,
@@ -181,7 +200,8 @@ impl MacrosPage {
         }
 
         // 2. Studio droite
-        let editor_sig = format!("{lang:?}|{draft:?}|{dirty}|{sel_step:?}|{recording}|{cap_step:?}");
+        let editor_sig =
+            format!("{lang:?}|{draft:?}|{dirty}|{phase}|{sel_step:?}|{recording}|{cap_step:?}");
         if *self.last_editor_sig.borrow() == editor_sig {
             return;
         }
@@ -197,6 +217,7 @@ impl MacrosPage {
         let validation = parity::macro_size(&m, &typing);
         let exists_saved = macros.iter().any(|x| x["id"] == m["id"]);
         let can_save = validation.is_ok() && !recording && cap_step.is_none();
+        let active_mode = input::normalize_macro_mode(m["mode"].as_str().unwrap_or("once"));
 
         self.editor_box.append(&build_editor_header(
             HeaderCtx {
@@ -210,12 +231,8 @@ impl MacrosPage {
             state,
             on_change,
         ));
-        self.editor_box.append(&build_mode_cards(
-            lang,
-            m["mode"].as_str().unwrap_or("once"),
-            state,
-            on_change,
-        ));
+        self.editor_box
+            .append(&build_mode_cards(lang, active_mode, state, on_change));
         self.editor_box
             .append(&build_options(lang, &m, &validation, state, on_change));
 
@@ -226,11 +243,14 @@ impl MacrosPage {
         }
 
         self.editor_box.append(&build_timeline(
-            lang,
-            &m,
-            sel_step,
-            recording,
-            cap_step,
+            TimelineCtx {
+                lang,
+                m: &m,
+                phase,
+                sel_step,
+                recording,
+                cap_step,
+            },
             state,
             on_change,
         ));
@@ -243,6 +263,7 @@ fn create_new_macro(state: &SharedState, on_change: &Rc<dyn Fn()>) {
     st.selected_macro_id = m["id"].as_str().map(str::to_owned);
     st.macro_draft = Some(m);
     st.macro_dirty = true;
+    st.macro_phase = 0;
     st.selected_macro_step = None;
     st.recording = false;
     st.capture_step = None;
@@ -262,13 +283,10 @@ fn start_recording(state: &SharedState, on_change: &Rc<dyn Fn()>) {
 
 fn push_step(state: &SharedState, step: Value) {
     let mut st = state.borrow_mut();
-    if let Some(arr) = st
-        .macro_draft
-        .as_mut()
-        .and_then(|d| d["steps"].as_array_mut())
-    {
+    if let Some(arr) = st.active_macro_steps_mut() {
         arr.push(step);
-        st.selected_macro_step = Some(arr.len() - 1);
+        let idx = arr.len() - 1;
+        st.selected_macro_step = Some(idx);
         st.macro_dirty = true;
     }
 }
@@ -282,9 +300,7 @@ fn mutate_steps(
         let mut st = state.borrow_mut();
         let mut sel = st.selected_macro_step;
         let ok = st
-            .macro_draft
-            .as_mut()
-            .and_then(|d| d["steps"].as_array_mut())
+            .active_macro_steps_mut()
             .is_some_and(|arr| f(arr, &mut sel));
         if ok {
             st.selected_macro_step = sel;
@@ -314,14 +330,6 @@ fn build_empty_studio(
     btn.connect_clicked(move |_| create_new_macro(&s, &cb));
     status.set_child(Some(&btn));
     status
-}
-
-struct HeaderCtx<'a> {
-    lang: Lang,
-    m: &'a Value,
-    dirty: bool,
-    exists_saved: bool,
-    can_save: bool,
 }
 
 fn build_editor_header(
@@ -370,6 +378,7 @@ fn build_editor_header(
             st.selected_macro_id = copy["id"].as_str().map(str::to_owned);
             st.macro_draft = Some(copy.clone());
             st.macro_dirty = false;
+            st.macro_phase = 0;
             st.selected_macro_step = None;
             st.send("save_macro", copy);
             st.notify("success", tr(l, "macros.duplicated"));
@@ -401,6 +410,7 @@ fn build_editor_header(
                     st.macro_draft = None;
                     st.selected_macro_step = None;
                     st.macro_dirty = false;
+                    st.macro_phase = 0;
                     st.recording = false;
                     st.capture_step = None;
                     st.notify("info", tr(l, "macros.deleted"));
@@ -433,6 +443,9 @@ fn build_editor_header(
             if draft_val["name"].as_str().unwrap_or("").trim().is_empty() {
                 draft_val["name"] = json!("Macro");
             }
+            let mode = input::normalize_macro_mode(draft_val["mode"].as_str().unwrap_or("once"))
+                .to_string();
+            draft_val["mode"] = json!(mode);
             if let Err(e) = parity::macro_size(&draft_val, &st.typing) {
                 st.notify("error", e.to_string());
                 drop(st);
@@ -488,6 +501,16 @@ fn build_mode_cards(
             let mut st = s.borrow_mut();
             if let Some(d) = st.macro_draft.as_mut() {
                 d["mode"] = json!(key);
+                if key == "sequence" {
+                    if !d["hold_steps"].is_array() {
+                        d["hold_steps"] = json!([]);
+                    }
+                    if !d["release_steps"].is_array() {
+                        d["release_steps"] = json!([]);
+                    }
+                }
+                st.macro_phase = 0;
+                st.selected_macro_step = None;
                 st.macro_dirty = true;
             }
             drop(st);
@@ -531,12 +554,14 @@ fn build_options(
             if let Some(d) = st.macro_draft.as_mut() {
                 d["standard_delay_ms"] = json!(ms);
                 d["repeat_ms"] = json!(ms);
-                if d["use_standard_delay"].as_bool().unwrap_or(false)
-                    && let Some(arr) = d["steps"].as_array_mut()
-                {
-                    for step in arr.iter_mut() {
-                        if step["kind"] == "delay" {
-                            step["args"]["ms"] = json!(ms);
+                if d["use_standard_delay"].as_bool().unwrap_or(false) {
+                    for phase_k in ["steps", "hold_steps", "release_steps"] {
+                        if let Some(arr) = d[phase_k].as_array_mut() {
+                            for step in arr.iter_mut() {
+                                if step["kind"] == "delay" {
+                                    step["args"]["ms"] = json!(ms);
+                                }
+                            }
                         }
                     }
                 }
@@ -555,10 +580,12 @@ fn build_options(
                 d["use_standard_delay"] = json!(active);
                 if active {
                     let ms = d["standard_delay_ms"].as_u64().unwrap_or(50);
-                    if let Some(arr) = d["steps"].as_array_mut() {
-                        for step in arr.iter_mut() {
-                            if step["kind"] == "delay" {
-                                step["args"]["ms"] = json!(ms);
+                    for phase_k in ["steps", "hold_steps", "release_steps"] {
+                        if let Some(arr) = d[phase_k].as_array_mut() {
+                            for step in arr.iter_mut() {
+                                if step["kind"] == "delay" {
+                                    step["args"]["ms"] = json!(ms);
+                                }
                             }
                         }
                     }
@@ -606,21 +633,55 @@ fn build_options(
 }
 
 fn build_timeline(
-    lang: Lang,
-    m: &Value,
-    sel_step: Option<usize>,
-    recording: bool,
-    cap_step: Option<usize>,
+    ctx: TimelineCtx<'_>,
     state: &SharedState,
     on_change: &Rc<dyn Fn()>,
 ) -> gtk4::Box {
+    let TimelineCtx {
+        lang,
+        m,
+        phase,
+        sel_step,
+        recording,
+        cap_step,
+    } = ctx;
+    let is_seq = input::normalize_macro_mode(m["mode"].as_str().unwrap_or("once")) == "sequence";
+    let phase_key = if is_seq {
+        macro_phase_key(phase)
+    } else {
+        "steps"
+    };
     let use_std_delay = m["use_standard_delay"].as_bool().unwrap_or(false);
-    let steps = m["steps"].as_array().cloned().unwrap_or_default();
+    let steps = m[phase_key].as_array().cloned().unwrap_or_default();
 
     let timeline_box = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
     timeline_box.add_css_class("timeline-surface");
     if recording {
         timeline_box.add_css_class("timeline-recording");
+    }
+
+    if is_seq {
+        let p_cnt = m["steps"].as_array().map_or(0, Vec::len).to_string();
+        let h_cnt = m["hold_steps"].as_array().map_or(0, Vec::len).to_string();
+        let r_cnt = m["release_steps"].as_array().map_or(0, Vec::len).to_string();
+        let labels = [
+            tr_fmt(lang, "macros.phase_press", &[("n", &p_cnt)]),
+            tr_fmt(lang, "macros.phase_hold", &[("n", &h_cnt)]),
+            tr_fmt(lang, "macros.phase_release", &[("n", &r_cnt)]),
+        ];
+        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
+        let (s, cb) = (state.clone(), on_change.clone());
+        let phase_bar = radio_group(&refs, phase.min(2), true, move |i| {
+            let mut st = s.borrow_mut();
+            if st.macro_phase != i {
+                st.macro_phase = i;
+                st.selected_macro_step = None;
+                st.capture_step = None;
+                drop(st);
+                cb();
+            }
+        });
+        timeline_box.append(&phase_bar);
     }
 
     let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
@@ -665,14 +726,11 @@ fn build_timeline(
         clr.add_css_class("flat");
         let (s, cb) = (state.clone(), on_change.clone());
         clr.connect_clicked(move |_| {
-            let mut st = s.borrow_mut();
-            if let Some(d) = st.macro_draft.as_mut() {
-                d["steps"] = json!([]);
-                st.selected_macro_step = None;
-                st.macro_dirty = true;
-            }
-            drop(st);
-            cb();
+            mutate_steps(&s, Some(&cb), |arr, sel| {
+                arr.clear();
+                *sel = None;
+                true
+            });
         });
         bar.append(&clr);
     }
@@ -859,7 +917,7 @@ fn build_start_menu(
             "macros.add_media",
             "macros.add_media_desc",
             Box::new(move || {
-                push_step(&s, json!({"kind": "media", "args": {"action": "play"}}));
+                push_step(&s, json!({"kind": "media", "args": {"key": "play-pause"}}));
                 cb();
             }),
         );
@@ -880,13 +938,21 @@ fn build_macro_list_card(
 ) -> gtk4::Button {
     let id = m["id"].as_str().unwrap_or("").to_string();
     let name = m["name"].as_str().unwrap_or("Macro");
-    let count = m["steps"].as_array().map(|a| a.len()).unwrap_or(0);
+    let mode = input::normalize_macro_mode(m["mode"].as_str().unwrap_or("once"));
+    let count = m["steps"].as_array().map_or(0, Vec::len)
+        + if mode == "sequence" {
+            m["hold_steps"].as_array().map_or(0, Vec::len)
+                + m["release_steps"].as_array().map_or(0, Vec::len)
+        } else {
+            0
+        };
     let on_mouse = m["target"] == "mouse";
     let mode_lbl = tr(
         lang,
-        match m["mode"].as_str().unwrap_or("once") {
-            "while_held" => "macros.mode_held_short",
+        match mode {
+            "while-held" => "macros.mode_held_short",
             "toggle" => "macros.mode_toggle_short",
+            "sequence" => "macros.mode_seq_short",
             _ => "macros.mode_once_short",
         },
     );
@@ -931,6 +997,7 @@ fn build_macro_list_card(
         st.selected_macro_id = Some(id.clone());
         st.macro_draft = Some(m_val.clone());
         st.macro_dirty = false;
+        st.macro_phase = 0;
         st.selected_macro_step = None;
         st.recording = false;
         st.capture_step = None;
@@ -943,6 +1010,13 @@ fn build_macro_list_card(
 fn build_step_chip(lang: Lang, step: &Value, selected: bool) -> gtk4::Button {
     let kind = step["kind"].as_str().unwrap_or("key");
     let args = &step["args"];
+    let hold_ms = args["hold_ms"].as_u64().unwrap_or(0);
+    let hold_suffix = if hold_ms > 0 {
+        format!(" · {hold_ms} ms")
+    } else {
+        String::new()
+    };
+
     let (label, extra_cls) = match kind {
         "delay" => (
             format!("⏱ {} ms", args["ms"].as_u64().unwrap_or(50)),
@@ -957,7 +1031,10 @@ fn build_step_chip(lang: Lang, step: &Value, selected: bool) -> gtk4::Button {
             "macro-chip-up",
         ),
         "key" => (
-            args["combo"].as_str().unwrap_or("?").to_uppercase(),
+            format!(
+                "{}{hold_suffix}",
+                args["combo"].as_str().unwrap_or("?").to_uppercase()
+            ),
             "macro-chip-down",
         ),
         "text" => {
@@ -972,10 +1049,13 @@ fn build_step_chip(lang: Lang, step: &Value, selected: bool) -> gtk4::Button {
                 "forward" => "bind.forward",
                 _ => "bind.left",
             };
-            (tr(lang, key).to_string(), "macro-chip-mouse")
+            (format!("{}{hold_suffix}", tr(lang, key)), "macro-chip-mouse")
         }
         "scroll" => {
-            let dy = args["dy"].as_i64().unwrap_or(1);
+            let dy = args["amount"]
+                .as_i64()
+                .or_else(|| args["dy"].as_i64())
+                .unwrap_or(1);
             let w = tr(lang, "macros.scroll_word");
             let arrow = if dy >= 0 {
                 format!("{w} ↑ {dy}")
@@ -994,7 +1074,18 @@ fn build_step_chip(lang: Lang, step: &Value, selected: bool) -> gtk4::Button {
             "macro-chip-mouse",
         ),
         "media" => {
-            let act = args["action"].as_str().unwrap_or("play");
+            let raw = args["key"]
+                .as_str()
+                .or_else(|| args["action"].as_str())
+                .unwrap_or("play-pause");
+            let act = match raw {
+                "play" => "play-pause",
+                "next" => "next-track",
+                "prev" => "prev-track",
+                "vol-up" => "volume-up",
+                "vol-down" => "volume-down",
+                other => other,
+            };
             let name = MEDIA_KEYS
                 .iter()
                 .find(|&&(k, _)| k == act)
@@ -1020,6 +1111,45 @@ fn build_step_chip(lang: Lang, step: &Value, selected: bool) -> gtk4::Button {
     b
 }
 
+fn append_hold_spin(
+    row: &gtk4::Box,
+    lang: Lang,
+    idx: usize,
+    hold_ms: u64,
+    state: &SharedState,
+    on_change: &Rc<dyn Fn()>,
+) {
+    let lbl = gtk4::Label::new(Some(tr(lang, "macros.hold_ms")));
+    lbl.add_css_class("dim-label");
+    lbl.add_css_class("caption");
+    let spin = gtk4::SpinButton::with_range(0.0, 10000.0, 10.0);
+    spin.set_value(hold_ms as f64);
+    spin.add_css_class("mono");
+    let (s, cb) = (state.clone(), on_change.clone());
+    spin.connect_value_changed(move |sp| {
+        let ms = sp.value().round() as u64;
+        mutate_steps(&s, Some(&cb), |arr, _| {
+            if idx < arr.len() {
+                if ms == 0 {
+                    if let Some(obj) = arr[idx]["args"].as_object_mut() {
+                        obj.remove("hold_ms");
+                    }
+                } else {
+                    arr[idx]["args"]["hold_ms"] = json!(ms);
+                }
+                true
+            } else {
+                false
+            }
+        });
+    });
+    let unit = gtk4::Label::new(Some("ms"));
+    unit.add_css_class("dim-label");
+    row.append(&lbl);
+    row.append(&spin);
+    row.append(&unit);
+}
+
 fn build_step_inspector(
     ctx: StepCtx<'_>,
     state: &SharedState,
@@ -1034,6 +1164,7 @@ fn build_step_inspector(
     } = ctx;
     let kind = step["kind"].as_str().unwrap_or("key");
     let args = &step["args"];
+    let hold_ms = args["hold_ms"].as_u64().unwrap_or(0);
 
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     row.set_valign(gtk4::Align::Center);
@@ -1108,6 +1239,10 @@ fn build_step_inspector(
                 cb();
             });
             row.append(&cap);
+
+            if kind == "key" {
+                append_hold_spin(&row, lang, idx, hold_ms, state, on_change);
+            }
         }
         "text" => {
             let entry = gtk4::Entry::new();
@@ -1143,9 +1278,21 @@ fn build_step_inspector(
                     }
                 });
             }));
+            append_hold_spin(&row, lang, idx, hold_ms, state, on_change);
         }
         "media" => {
-            let cur = args["action"].as_str().unwrap_or("play");
+            let raw = args["key"]
+                .as_str()
+                .or_else(|| args["action"].as_str())
+                .unwrap_or("play-pause");
+            let cur = match raw {
+                "play" => "play-pause",
+                "next" => "next-track",
+                "prev" => "prev-track",
+                "vol-up" => "volume-up",
+                "vol-down" => "volume-down",
+                other => other,
+            };
             let labels: Vec<&str> = MEDIA_KEYS.iter().map(|&(_, tk)| tr(lang, tk)).collect();
             let dd = gtk4::DropDown::from_strings(&labels);
             let sel_pos = MEDIA_KEYS
@@ -1158,7 +1305,7 @@ fn build_step_inspector(
                 if let Some(&(k, _)) = MEDIA_KEYS.get(d.selected() as usize) {
                     mutate_steps(&s, Some(&cb), |arr, _| {
                         if idx < arr.len() {
-                            arr[idx]["args"]["action"] = json!(k);
+                            arr[idx]["args"] = json!({"key": k});
                             true
                         } else {
                             false

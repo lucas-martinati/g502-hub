@@ -381,10 +381,7 @@ fn attach_keyboard_controller(
             if let Some(step_i) = cap_step {
                 if let Some(combo) = gdk_key_combo(keyval, mods) {
                     let mut s = st.borrow_mut();
-                    if let Some(arr) = s
-                        .macro_draft
-                        .as_mut()
-                        .and_then(|d| d["steps"].as_array_mut())
+                    if let Some(arr) = s.active_macro_steps_mut()
                         && step_i < arr.len()
                     {
                         arr[step_i]["args"]["combo"] = json!(combo);
@@ -410,19 +407,25 @@ fn attach_keyboard_controller(
                             .map(|prev| prev.elapsed().as_millis().min(10000) as u64)
                             .unwrap_or(0);
                         s.record_at = Some(now);
-                        if let Some(d) = s.macro_draft.as_mut() {
-                            let use_std = d["use_standard_delay"].as_bool().unwrap_or(false);
-                            let std_ms = d["standard_delay_ms"].as_u64().unwrap_or(50);
-                            if let Some(arr) = d["steps"].as_array_mut() {
-                                if !arr.is_empty() {
-                                    let delay = if use_std { std_ms } else { elapsed_ms };
-                                    if delay >= 8 {
-                                        arr.push(json!({"kind": "delay", "args": {"ms": delay}}));
-                                    }
+                        let (use_std, std_ms) = s
+                            .macro_draft
+                            .as_ref()
+                            .map(|d| {
+                                (
+                                    d["use_standard_delay"].as_bool().unwrap_or(false),
+                                    d["standard_delay_ms"].as_u64().unwrap_or(50),
+                                )
+                            })
+                            .unwrap_or((false, 50));
+                        if let Some(arr) = s.active_macro_steps_mut() {
+                            if !arr.is_empty() {
+                                let delay = if use_std { std_ms } else { elapsed_ms };
+                                if delay >= 8 {
+                                    arr.push(json!({"kind": "delay", "args": {"ms": delay}}));
                                 }
-                                arr.push(json!({"kind": "key-down", "args": {"combo": kname}}));
-                                s.macro_dirty = true;
                             }
+                            arr.push(json!({"kind": "key-down", "args": {"combo": kname}}));
+                            s.macro_dirty = true;
                         }
                         drop(s);
                         tr_cb();
@@ -448,17 +451,23 @@ fn attach_keyboard_controller(
                     .map(|prev| prev.elapsed().as_millis().min(10000) as u64)
                     .unwrap_or(0);
                 s.record_at = Some(now);
-                if let Some(d) = s.macro_draft.as_mut() {
-                    let use_std = d["use_standard_delay"].as_bool().unwrap_or(false);
-                    let std_ms = d["standard_delay_ms"].as_u64().unwrap_or(50);
-                    if let Some(arr) = d["steps"].as_array_mut() {
-                        let delay = if use_std { std_ms } else { elapsed_ms };
-                        if delay >= 8 {
-                            arr.push(json!({"kind": "delay", "args": {"ms": delay}}));
-                        }
-                        arr.push(json!({"kind": "key-up", "args": {"combo": kname}}));
-                        s.macro_dirty = true;
+                let (use_std, std_ms) = s
+                    .macro_draft
+                    .as_ref()
+                    .map(|d| {
+                        (
+                            d["use_standard_delay"].as_bool().unwrap_or(false),
+                            d["standard_delay_ms"].as_u64().unwrap_or(50),
+                        )
+                    })
+                    .unwrap_or((false, 50));
+                if let Some(arr) = s.active_macro_steps_mut() {
+                    let delay = if use_std { std_ms } else { elapsed_ms };
+                    if delay >= 8 {
+                        arr.push(json!({"kind": "delay", "args": {"ms": delay}}));
                     }
+                    arr.push(json!({"kind": "key-up", "args": {"combo": kname}}));
+                    s.macro_dirty = true;
                 }
                 drop(s);
                 tr_cb();

@@ -10,6 +10,19 @@ use std::{
     time::{Duration, Instant},
 };
 const ONBOARD: u16 = 0x8100;
+const FREE_SW_IDS: [u8; 10] = [0x6, 0x2, 0x3, 0x4, 0x5, 0x9, 0xa, 0xc, 0xe, 0xf];
+
+fn trace_enabled() -> bool {
+    static TRACE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *TRACE.get_or_init(|| std::env::var("G502HUB_TRACE").as_deref() == Ok("1"))
+}
+
+fn trace_report(dir: &str, data: &[u8]) {
+    if trace_enabled() {
+        eprintln!("[g502-hub HID++] {dir} {}", model::hex(data));
+    }
+}
+
 #[derive(Debug)]
 pub struct ProtocolError {
     pub code: u8,
@@ -29,7 +42,7 @@ impl std::error::Error for ProtocolError {}
 pub struct Hid {
     pub file: File,
     pub path: PathBuf,
-    sw: u8,
+    sw_index: usize,
     features: HashMap<u16, u8>,
     pub events: VecDeque<(u8, u8, Vec<u8>)>,
 }
@@ -65,10 +78,15 @@ impl Hid {
         Self {
             file,
             path,
-            sw: 0x0c,
+            sw_index: (std::process::id() as usize) % FREE_SW_IDS.len(),
             features: HashMap::from([(0, 0)]),
             events: VecDeque::new(),
         }
+    }
+    fn next_sw_id(&mut self) -> u8 {
+        let id = FREE_SW_IDS[self.sw_index];
+        self.sw_index = (self.sw_index + 1) % FREE_SW_IDS.len();
+        id
     }
     pub fn read(&mut self, timeout: Duration) -> Result<Option<Vec<u8>>> {
         let mut p = libc::pollfd {
@@ -94,7 +112,10 @@ impl Hid {
         let mut buf = [0; 64];
         match self.file.read(&mut buf) {
             Ok(0) => bail!("Mouse disconnected"),
-            Ok(n) => Ok(Some(buf[..n].to_vec())),
+            Ok(n) => {
+                trace_report("<<", &buf[..n]);
+                Ok(Some(buf[..n].to_vec()))
+            }
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(None),
             Err(e) => Err(e.into()),
         }
@@ -121,15 +142,17 @@ impl Hid {
         retries: usize,
     ) -> Result<Vec<u8>> {
         ensure!(params.len() <= 16, "HID++ payload too long");
-        let mut msg = vec![
-            if params.len() <= 3 { 0x10 } else { 0x11 },
-            255,
-            index,
-            function << 4 | self.sw,
-        ];
-        msg.extend_from_slice(params);
-        msg.resize(if params.len() <= 3 { 7 } else { 20 }, 0);
         for attempt in 0..=retries {
+            let sw = self.next_sw_id();
+            let mut msg = vec![
+                if params.len() <= 3 { 0x10 } else { 0x11 },
+                255,
+                index,
+                function << 4 | sw,
+            ];
+            msg.extend_from_slice(params);
+            msg.resize(if params.len() <= 3 { 7 } else { 20 }, 0);
+            trace_report(">>", &msg);
             self.file.write_all(&msg)?;
             let deadline = Instant::now() + Duration::from_secs(1);
             while Instant::now() < deadline {
@@ -384,27 +407,9 @@ impl Device {
         self.hid.call(0x2201, 3, &[0, a, b])?;
         Ok(())
     }
-    pub fn write_sector(&mut self, sector: u16, data: &[u8], allow_erased: bool) -> Result<()> {
-        ensure!(
-            self.info.profile_format == 2 && self.info.macro_format == 1,
-            "Writes require profile format 2, macro format 1"
-        );
-        ensure!(
-            sector < 256 && sector < (self.info.sector_count as u16),
-            "Factory or invalid sector is not writable"
-        );
-        ensure!(
-            data.len() == self.info.sector_size,
-            "Incorrect sector length"
-        );
+    fn write_verified(&mut self, index: u8, sector: u16, data: &[u8]) -> Result<()> {
         let valid = model::crc_ok(data);
-        ensure!(
-            valid || (allow_erased && data.iter().all(|&x| x == 255)),
-            "Invalid sector CRC"
-        );
-        let _lock = self.acquire()?;
-        let index = self.hid.index(ONBOARD)?;
-        let mut success = false;
+        let mut last_err = None;
         for attempt in 0..3 {
             let result = (|| -> Result<()> {
                 let mut p = sector.to_be_bytes().to_vec();
@@ -427,30 +432,59 @@ impl Device {
                         }
                     }
                 }
+                ensure!(
+                    self.sector_raw(sector)? == data,
+                    "Sector read-back verification failed"
+                );
                 Ok(())
             })();
             match result {
-                Ok(()) => {
-                    success = true;
-                    break;
+                Ok(()) => return Ok(()),
+                Err(e) => {
+                    let retryable = e.downcast_ref::<ProtocolError>().is_some_and(|pe| {
+                        pe.code == 8 || (valid && pe.code == 4)
+                    }) || e.to_string().contains("No HID++ reply")
+                        || e.to_string().contains("verification");
+                    if attempt < 2 && retryable {
+                        std::thread::sleep(Duration::from_millis(50));
+                        last_err = Some(e);
+                        continue;
+                    }
+                    return Err(e);
                 }
-                Err(e)
-                    if attempt < 2
-                        && (e
-                            .downcast_ref::<ProtocolError>()
-                            .is_some_and(|e| e.code == 8)
-                            || e.to_string().contains("No HID++ reply")) =>
-                {
-                    std::thread::sleep(Duration::from_millis(50))
-                }
-                Err(e) => return Err(e),
             }
         }
-        ensure!(success, "Sector write did not finish");
+        Err(last_err.unwrap_or_else(|| anyhow::anyhow!("Sector write did not finish")))
+    }
+    pub fn write_sector(&mut self, sector: u16, data: &[u8], allow_erased: bool) -> Result<()> {
         ensure!(
-            self.sector_raw(sector)? == data,
-            "Sector read-back verification failed"
+            self.info.profile_format == 2 && self.info.macro_format == 1,
+            "Writes require profile format 2, macro format 1"
         );
+        ensure!(
+            sector < 256 && sector < (self.info.sector_count as u16),
+            "Factory or invalid sector is not writable"
+        );
+        ensure!(
+            data.len() == self.info.sector_size,
+            "Incorrect sector length"
+        );
+        let valid = model::crc_ok(data);
+        ensure!(
+            valid || (allow_erased && data.iter().all(|&x| x == 255)),
+            "Invalid sector CRC"
+        );
+        let _lock = self.acquire()?;
+        let index = self.hid.index(ONBOARD)?;
+        let old = self.sector_raw(sector)?;
+        if let Err(err) = self.write_verified(index, sector, data) {
+            if self.write_verified(index, sector, &old).is_err() {
+                bail!(
+                    "{err}. Restoring previous sector contents failed too — restore a backup from ~/.local/share/g502-hub/backups"
+                );
+            }
+            bail!("{err}. Nothing changed: previous sector contents restored");
+        }
         Ok(())
     }
     pub fn reload(&mut self, index: u8) -> Result<()> {
@@ -524,22 +558,35 @@ mod tests {
     use std::os::fd::{FromRawFd, IntoRawFd};
     use std::os::unix::net::UnixStream;
     #[test]
-    fn transport_matches_replies_and_queues_events() {
+    fn transport_matches_replies_rotates_sw_id_and_queues_events() {
         let (a, mut b) = UnixStream::pair().unwrap();
         let file = unsafe { File::from_raw_fd(a.into_raw_fd()) };
         let mut h = Hid::from_file(file, PathBuf::from("test"));
         let t = std::thread::spawn(move || {
-            let mut msg = [0; 7];
-            b.read_exact(&mut msg).unwrap();
-            assert_eq!(&msg[..4], &[0x10, 255, 9, 0x2c]);
+            let mut msg1 = [0; 7];
+            b.read_exact(&mut msg1).unwrap();
+            assert_eq!(&msg1[..3], &[0x10, 255, 9]);
+            assert_eq!(msg1[3] >> 4, 2);
+            let sw1 = msg1[3] & 0x0f;
+            // Send an event notification first, then a stale reply with wrong SW ID, then the real reply.
             b.write_all(&[0x10, 255, 5, 0, 0, 1, 0]).unwrap();
             std::thread::sleep(Duration::from_millis(5));
-            b.write_all(&[0x10, 255, 9, 0x2c, 42, 0, 0]).unwrap();
+            b.write_all(&[0x10, 255, 9, 0x20 | (sw1 ^ 1), 99, 0, 0])
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(5));
+            b.write_all(&[0x10, 255, 9, msg1[3], 42, 0, 0]).unwrap();
+
+            let mut msg2 = [0; 7];
+            b.read_exact(&mut msg2).unwrap();
+            assert_ne!(msg2[3] & 0x0f, sw1, "SW ID should rotate per request");
+            b.write_all(&[0x10, 255, 9, msg2[3], 77, 0, 0]).unwrap();
             std::thread::sleep(Duration::from_millis(10));
         });
-        let reply = h.request(9, 2, &[], 0).unwrap();
-        assert_eq!(reply[0], 42);
+        let reply1 = h.request(9, 2, &[], 0).unwrap();
+        assert_eq!(reply1[0], 42);
         assert_eq!(h.events.len(), 1);
+        let reply2 = h.request(9, 2, &[], 0).unwrap();
+        assert_eq!(reply2[0], 77);
         t.join().unwrap();
     }
 }

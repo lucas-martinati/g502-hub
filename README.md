@@ -21,6 +21,12 @@ Install the latest precompiled release (no root or Rust toolchain required):
 curl -fsSL https://raw.githubusercontent.com/lucas-martinati/g502-hub/rust-main/install.sh | sh
 ```
 
+Alternatively, download the `.deb` package (`g502-hub_<version>_amd64.deb`) from [GitHub Releases](https://github.com/lucas-martinati/g502-hub/releases/latest) on Debian / Ubuntu:
+
+```sh
+sudo apt install ./g502-hub_*_amd64.deb
+```
+
 Installed copies automatically check GitHub Releases in the background (with SHA-256 verification and live service handoff, configurable under **Preferences → General → Updates**). You can also check or update manually from the UI or terminal:
 
 ```sh
@@ -31,16 +37,16 @@ g502-hub --update
 ## Features
 
 - **Native GTK4 + libadwaita + PangoCairo UI**: G HUB-inspired dark interface with interactive contour-fitted G502 HERO diagram, live LED zone preview, and drag-and-drop binding & macro assignment.
-- **Buttons & G-Shift**: Primary and G-Shift layers for all 11 G502 inputs (mouse actions, scroll/tilt, DPI/profile commands, keyboard shortcut recorder, media controls, macros).
-- **Sensitivity (DPI) & Polling Rate**: Interactive diamond DPI track, up to 5 customizable stages, Default & Sniper (DPI Shift) markers, and USB polling rate (125–1000 Hz).
+- **Buttons, G-Shift, F13–F24 & Toggle**: Primary and G-Shift layers for all 11 G502 inputs (mouse actions, scroll/tilt, DPI/profile commands, keyboard shortcut recorder, extended `F13`–`F24` function keys, full media controls, macros, and key/click **Hold as Toggle** mode).
+- **Sensitivity (DPI) & Polling Rate**: Interactive diamond DPI track with throttled live preview, up to 5 customizable stages, Default & Sniper (DPI Shift) markers, and USB polling rate (125–1000 Hz).
 - **Lightsync RGB (Onboard & Live)**:
   - *Onboard memory*: Off, Solid, Breathing, Cycle, per-zone (DPI lights & G logo) or synchronized, with HSV color picker & hex presets.
-  - *Real-time effects (`g502-hubd`)*: Color Wave, DPI Colors, Screen Sampler (PipeWire / X11), and Audio Visualizer (Pulse / Spectrum / Rainbow).
-- **Macro Studio**: Visual step timeline with live keystroke recording, editable keys/modifiers, text & emojis (AZERTY/XKB-aware via `libxkbcommon`), delays (including uniform standard delays), mouse clicks/scroll/move, media controls, Once / Held / Toggle playback over Linux `uinput`, and optional onboard flash storage (with 252-byte parity validation).
-- **Onboard Profiles & Backups**: Manage all 5 onboard slots (rename, activate, G9 cycle toggle, copy, factory reset, `.json` import/export) plus full onboard memory snapshots & automatic session backups before flash writes.
-- **Games & Apps Automation**: Automatic profile & lighting rules triggered by Steam games, active window class/title (X11 & KWin/Wayland), or MPRIS media players, plus CS2 / Dota 2 Game State Integration (GSI) and Logitech LED SDK Bridge for Steam Proton / Wine prefixes.
-- **Safe HID++ Flash Engine**: Direct `hidraw` HID++ 2.0 transport with CRC verification, restricted writes, whole-sector busy retry, and read-back verification.
-- **Internationalization (i18n)**: Automatic system language detection (`Auto`, French, English) selectable in **Preferences → General**, backed by centralized JSON catalogs in [`locales/`](locales/).
+  - *Real-time effects (`g502-hubd`)*: Color Wave, DPI Colors, Screen Sampler (PipeWire / X11) with live region preview, and Audio Visualizer (Pulse / Spectrum / Rainbow).
+- **Macro Studio**: Visual step timeline with live keystroke recording, editable keys/modifiers, per-step **Hold duration (`hold_ms`)**, text & emojis (AZERTY/XKB-aware via `libxkbcommon`), uniform standard delays, mouse clicks/scroll/move, media controls, **Once / Held / Toggle / 3-Phase Sequence** (On Press · While Held · On Release) playback over Linux `uinput`, and optional onboard flash storage (with 252-byte parity validation).
+- **Onboard Profiles & Backups**: Manage all 5 onboard slots (rename, activate, G9 cycle toggle, copy, factory reset, `.json` import/export) plus automatic factory-profile initialization on new mice, full onboard memory snapshots, and automatic session backups before flash writes.
+- **Games & Apps Automation**: Automatic profile & lighting rules with 3-second anti-flicker grace period, triggered by Steam games, active window class/title (X11 & KWin/Wayland), or MPRIS media players (with live album cover art colors & thumbnails), plus CS2 / Dota 2 Game State Integration (GSI) and Logitech LED SDK Bridge for Steam Proton / Wine prefixes.
+- **Safe HID++ Flash Engine**: Direct `hidraw` HID++ 2.0 transport with rotating software IDs (stale-reply rejection), CRC verification, 3x retry + automatic sector rollback on failure, read-back verification, and `G502HUB_TRACE=1` packet tracing.
+- **Internationalization (i18n)**: Automatic system language detection (`Auto`) + 6 built-in languages (**English, Français, Deutsch, Español, Italiano, Português**) selectable in **Preferences → General**, backed by centralized JSON catalogs in [`locales/`](locales/).
 
 ## Build & test from source
 

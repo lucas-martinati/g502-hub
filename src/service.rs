@@ -43,6 +43,8 @@ pub struct Snapshot {
     pub seen_media: Vec<String>,
     pub active_rule: Option<Value>,
     pub colors: Option<[[u8; 3]; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub screen_preview: Option<String>,
     #[serde(default = "default_service_version")]
     pub service_version: String,
     #[serde(default)]
@@ -62,6 +64,8 @@ enum BgUpdate {
     Found(Option<crate::updater::UpdateInfo>),
     AutoInstalled(String, std::path::PathBuf),
 }
+const RULE_GRACE: Duration = Duration::from_secs(3);
+
 struct Engine {
     device: Option<Device>,
     snapshot: Snapshot,
@@ -76,6 +80,7 @@ struct Engine {
     backup_done: bool,
     slot_before: Option<usize>,
     rule_id: Option<String>,
+    rule_gone_since: Option<Instant>,
     blocked_rule: Option<String>,
     last_colors: Option<[[u8; 3]; 2]>,
     last_send: Instant,
@@ -111,6 +116,7 @@ impl Engine {
             backup_done: false,
             slot_before: None,
             rule_id: None,
+            rule_gone_since: None,
             blocked_rule: None,
             last_colors: None,
             last_send: Instant::now(),
@@ -140,7 +146,43 @@ impl Engine {
         if d.mode()? != 1 {
             d.set_mode(1)?;
         }
-        let directory = d.directory()?;
+        let mut copied_factory = false;
+        let directory = if let Some(user_dir) = Directory::decode(&d.read_sector(0)?)? {
+            user_dir
+        } else {
+            // Uninitialized mouse running on ROM sector 256: copy factory profiles into user flash first.
+            let rom_dir =
+                Directory::decode(&d.read_sector(256)?)?.context("No onboard directory")?;
+            let max_slots = (d.info.sector_count as usize).saturating_sub(1);
+            ensure!(
+                !rom_dir.entries.is_empty() && rom_dir.entries.len() <= max_slots,
+                "Not enough user sectors to copy factory profiles"
+            );
+            let backup_data = d.backup()?;
+            let auto_dir = config::data_dir().join("backups");
+            let _ = fs::create_dir_all(&auto_dir);
+            if let Ok(ts) = SystemTime::now().duration_since(UNIX_EPOCH) {
+                let p = auto_dir.join(format!("onboard-factory-{}.json", ts.as_millis()));
+                let _ = fs::write(&p, serde_json::to_vec_pretty(&backup_data).unwrap_or_default());
+                prune_auto_backups(&auto_dir, 50);
+            }
+            let mut user_dir = rom_dir.clone();
+            for (i, entry) in user_dir.entries.iter_mut().enumerate() {
+                let dst = (i + 1) as u16;
+                let mut prof = d.profile(entry.sector)?;
+                let encoded = prof.encode()?;
+                d.write_sector(dst, &encoded, false)?;
+                prof.raw = encoded;
+                entry.sector = dst;
+            }
+            let dir_bytes = user_dir.encode()?;
+            d.write_sector(0, &dir_bytes, false)?;
+            if let Some(first) = user_dir.entries.iter().find(|e| e.enabled) {
+                let _ = d.activate(first.sector);
+            }
+            copied_factory = true;
+            user_dir
+        };
         ensure!(
             !directory.entries.is_empty() && directory.entries.len() <= 16,
             "Invalid profile count"
@@ -171,19 +213,28 @@ impl Engine {
         self.snapshot.directory = Some(directory);
         self.snapshot.profiles = profiles;
         self.snapshot.connected = true;
-        self.snapshot.status = "Ready".into();
+        self.snapshot.status = if copied_factory {
+            "Copied factory profiles to onboard memory".into()
+        } else {
+            "Ready".into()
+        };
         self.snapshot.error = None;
         self.device = Some(d);
-        self.backup_done = false;
+        self.backup_done = copied_factory;
         self.mask = 0;
         self.rule_id = None;
+        self.rule_gone_since = None;
         self.sync_spy()?;
         Ok(())
     }
     fn sync_spy(&mut self) -> Result<()> {
-        let need = self.snapshot.settings["app_macros"]
+        let need_macros = self.snapshot.settings["app_macros"]
             .as_object()
             .is_some_and(|m| !m.is_empty());
+        let need_toggles = self.snapshot.settings["app_toggles"]
+            .as_object()
+            .is_some_and(|m| !m.is_empty());
+        let need = need_macros || need_toggles;
         if let Some(d) = &mut self.device {
             // USB resets can silently disable notifications while HID++ polling
             // still works. Renew the subscription without stopping held macros.
@@ -237,6 +288,23 @@ impl Engine {
                     .release(&format!("{slot}:{}:{button}", u8::from(!layer)));
                 continue;
             }
+            // Pressing a latched button releases it even if profile or G-Shift changed.
+            let suffix = format!(":{button}");
+            if self.player.unlatch(|k| k.ends_with(&suffix)) {
+                continue;
+            }
+            if let Some(binding_str) = self.snapshot.settings["app_toggles"][&key]
+                .as_str()
+                .map(str::to_owned)
+            {
+                self.snapshot.macro_error = None;
+                let res = input::toggle_events(&binding_str)
+                    .and_then(|ev| self.player.press(key, ev, "latch"));
+                if let Err(e) = res {
+                    self.snapshot.macro_error = Some(e.to_string());
+                }
+                continue;
+            }
             let mid = self.snapshot.settings["app_macros"][&key].as_str();
             let m = mid
                 .and_then(|id| {
@@ -248,10 +316,14 @@ impl Engine {
                 .cloned();
             if let Some(m) = m {
                 self.snapshot.macro_error = None;
-                let result = input::expand(&m, &self.typing).and_then(|events| {
-                    self.player
-                        .press(key, events, m["mode"].as_str().unwrap_or("once"))
-                });
+                let mode = input::normalize_macro_mode(m["mode"].as_str().unwrap_or("once"));
+                let result = if mode == "sequence" {
+                    input::expand_sequence(&m, &self.typing)
+                        .and_then(|(p, h, r)| self.player.press_sequence(key, p, h, r))
+                } else {
+                    input::expand(&m, &self.typing)
+                        .and_then(|events| self.player.press(key, events, mode))
+                };
                 if let Err(e) = result {
                     self.snapshot.macro_error = Some(e.to_string());
                 }
@@ -332,13 +404,44 @@ impl Engine {
                 crate::parity::remember(&mut self.snapshot.seen_media, &media.title);
             }
         }
-        let rule = self.snapshot.settings["rules"]
+        let matched = self.snapshot.settings["rules"]
             .as_array()
             .and_then(|r| {
                 r.iter()
                     .find(|r| context::matches(r, &self.snapshot.context))
             })
             .cloned();
+        let rule = if let Some(r) = matched {
+            self.rule_gone_since = None;
+            Some(r)
+        } else if let Some(cur) = &self.snapshot.active_rule {
+            // Keep the active rule through brief context blips (track switch, notification) for RULE_GRACE,
+            // unless the user disabled or removed the rule.
+            let still_enabled = cur["id"].as_str().is_some_and(|cid| {
+                self.snapshot.settings["rules"]
+                    .as_array()
+                    .is_some_and(|arr| {
+                        arr.iter().any(|r| {
+                            r["id"].as_str() == Some(cid) && r["enabled"].as_bool().unwrap_or(true)
+                        })
+                    })
+            });
+            if still_enabled {
+                let since = *self.rule_gone_since.get_or_insert_with(Instant::now);
+                if since.elapsed() < RULE_GRACE {
+                    Some(cur.clone())
+                } else {
+                    self.rule_gone_since = None;
+                    None
+                }
+            } else {
+                self.rule_gone_since = None;
+                None
+            }
+        } else {
+            self.rule_gone_since = None;
+            None
+        };
         let id = rule
             .as_ref()
             .and_then(|r| r["id"].as_str())
@@ -499,12 +602,14 @@ impl Engine {
             self.d()?.reload(dpi)?;
         }
         let mut assignments_changed = false;
-        if let Some(map) = self.snapshot.settings["app_macros"].as_object_mut() {
-            for (layer, bindings) in [&profile.buttons, &profile.gshift].iter().enumerate() {
-                for (button, binding) in bindings.iter().enumerate() {
-                    if binding[..2] != [128, 0] {
-                        assignments_changed |=
-                            map.remove(&format!("{slot}:{layer}:{button}")).is_some();
+        for field in ["app_macros", "app_toggles"] {
+            if let Some(map) = self.snapshot.settings[field].as_object_mut() {
+                for (layer, bindings) in [&profile.buttons, &profile.gshift].iter().enumerate() {
+                    for (button, binding) in bindings.iter().enumerate() {
+                        if binding[..2] != [128, 0] {
+                            assignments_changed |=
+                                map.remove(&format!("{slot}:{layer}:{button}")).is_some();
+                        }
                     }
                 }
             }
@@ -520,8 +625,10 @@ impl Engine {
         Ok(())
     }
     fn clear_app_assignments(&mut self, slot: usize) -> Result<()> {
-        if let Some(map) = self.snapshot.settings["app_macros"].as_object_mut() {
-            map.retain(|k, _| !k.starts_with(&format!("{slot}:")));
+        for field in ["app_macros", "app_toggles"] {
+            if let Some(map) = self.snapshot.settings[field].as_object_mut() {
+                map.retain(|k, _| !k.starts_with(&format!("{slot}:")));
+            }
         }
         config::save(&self.snapshot.settings)?;
         self.sync_spy()
@@ -556,7 +663,7 @@ impl Engine {
             .as_str()
             .map(input::typing_table)
             .transpose()?;
-        if ["macros", "app_macros", "macro_pages", "keyboard_layout"]
+        if ["macros", "app_macros", "app_toggles", "macro_pages", "keyboard_layout"]
             .iter()
             .any(|key| value[*key] != self.snapshot.settings[*key])
         {
@@ -638,7 +745,16 @@ impl Engine {
         let layer = a["layer"].as_u64().unwrap_or(0) as usize;
         let button = a["button"].as_u64().context("Missing button")? as usize;
         ensure!(layer < 2 && button < 16, "Invalid button");
-        let id = a["id"].as_str().context("Missing macro id")?;
+        let k = format!("{slot}:{layer}:{button}");
+        let id = a["id"].as_str().or_else(|| a["macro_id"].as_str());
+        let Some(id) = id else {
+            if let Some(map) = self.snapshot.settings["app_macros"].as_object_mut() {
+                map.remove(&k);
+            }
+            config::save(&self.snapshot.settings)?;
+            self.sync_spy()?;
+            return Ok(());
+        };
         let m = self.snapshot.settings["macros"]
             .as_array()
             .and_then(|m| m.iter().find(|m| m["id"] == id))
@@ -660,7 +776,9 @@ impl Engine {
         if !self.snapshot.settings["app_macros"].is_object() {
             self.snapshot.settings["app_macros"] = json!({});
         }
-        let k = format!("{slot}:{layer}:{button}");
+        if let Some(map) = self.snapshot.settings["app_toggles"].as_object_mut() {
+            map.remove(&k);
+        }
         if m["target"] == "mouse" {
             self.snapshot.settings["app_macros"]
                 .as_object_mut()
@@ -669,6 +787,59 @@ impl Engine {
         } else {
             self.snapshot.settings["app_macros"][k] = id.into();
         }
+        config::save(&self.snapshot.settings)?;
+        self.sync_spy()?;
+        Ok(())
+    }
+    fn assign_toggle(&mut self, a: &Value) -> Result<()> {
+        let slot = a["slot"].as_u64().context("Missing slot")? as usize;
+        self.sector(slot)?;
+        let layer = a["layer"].as_u64().unwrap_or(0) as usize;
+        let button = a["button"].as_u64().context("Missing button")? as usize;
+        ensure!(layer < 2 && button < 16, "Invalid button");
+        let k = format!("{slot}:{layer}:{button}");
+        let binding_str = a["binding"].as_str().filter(|s| !s.is_empty());
+        if let Some(binding_str) = binding_str {
+            ensure!(
+                !(layer == 0 && button == 0),
+                "Primary Left Click cannot be a toggle"
+            );
+            ensure!(
+                input::is_toggleable(binding_str),
+                "Only keys and mouse buttons can be toggled"
+            );
+            let mut p = self.snapshot.profiles[slot - 1].clone();
+            let disabled = [128, 0, 255, 255];
+            if layer == 0 {
+                p.buttons[button] = disabled;
+            } else {
+                p.gshift[button] = disabled;
+            }
+            self.write_profile(slot, p)?;
+            if !self.snapshot.settings["app_toggles"].is_object() {
+                self.snapshot.settings["app_toggles"] = json!({});
+            }
+            if let Some(map) = self.snapshot.settings["app_macros"].as_object_mut() {
+                map.remove(&k);
+            }
+            self.snapshot.settings["app_toggles"][k] = binding_str.into();
+        } else {
+            if let Some(map) = self.snapshot.settings["app_toggles"].as_object_mut() {
+                map.remove(&k);
+            }
+            if let Some(restore_str) = a["restore"].as_str().filter(|s| !s.is_empty())
+                && let Ok(raw) = input::binding(restore_str)
+            {
+                let mut p = self.snapshot.profiles[slot - 1].clone();
+                if layer == 0 {
+                    p.buttons[button] = raw;
+                } else {
+                    p.gshift[button] = raw;
+                }
+                self.write_profile(slot, p)?;
+            }
+        }
+        self.player.stop_all();
         config::save(&self.snapshot.settings)?;
         self.sync_spy()?;
         Ok(())
@@ -683,7 +854,14 @@ impl Engine {
                     self.context_until = Some(Instant::now() + Duration::from_secs(2));
                     self.update_watcher();
                 }
-                Ok(serde_json::to_value(&self.snapshot)?)
+                let mut snap = self.snapshot.clone();
+                if a["want_preview"].as_bool().unwrap_or(false) {
+                    snap.screen_preview = self
+                        .live
+                        .screen_preview()
+                        .map(|bytes| model::hex(&bytes));
+                }
+                Ok(serde_json::to_value(&snap)?)
             }
             "settings" => {
                 self.settings(a)?;
@@ -723,6 +901,9 @@ impl Engine {
                 Ok(Value::Null)
             }
             "preview_led" => {
+                if !self.live.kind.is_empty() {
+                    return Ok(Value::Null);
+                }
                 let zone = a["zone"].as_u64().context("Missing zone")? as usize;
                 let led: Led = serde_json::from_value(a["led"].clone())?;
                 self.d()?.led(zone, &led)?;
@@ -840,6 +1021,10 @@ impl Engine {
             "assign_macro" => {
                 self.assign_macro(&a)?;
                 Ok(json!("Macro assigned"))
+            }
+            "assign_toggle" => {
+                self.assign_toggle(&a)?;
+                Ok(json!("Toggle updated"))
             }
             "save_macro" => {
                 let id = a["id"].as_str().context("Macro id missing")?.to_owned();
@@ -1617,6 +1802,7 @@ mod resume_tests {
             backup_done: true,
             slot_before: None,
             rule_id: None,
+            rule_gone_since: None,
             blocked_rule: None,
             last_colors: None,
             last_send: Instant::now(),
@@ -1676,13 +1862,18 @@ mod resume_tests {
         assert_eq!(engine.rule_id.as_deref(), Some("r1"));
         assert!(engine.snapshot.error.is_some());
 
-        // Rule targeting enabled slot 2 switches slot and restores slot 1 when context changes.
+        // Rule targeting enabled slot 2 switches slot, holds during the 3s grace period,
+        // and restores slot 1 once grace expires.
         engine.snapshot.settings["rules"][0]["slot"] = json!(2);
         engine.rule_id = None;
         engine.slot_before = None;
         engine.evaluate_rules().unwrap();
         assert_eq!(engine.snapshot.slot, 2);
         engine.snapshot.context.app = "terminal".into();
+        engine.evaluate_rules().unwrap();
+        assert_eq!(engine.snapshot.slot, 2);
+        assert!(engine.snapshot.active_rule.is_some());
+        engine.rule_gone_since = Some(Instant::now() - Duration::from_secs(4));
         engine.evaluate_rules().unwrap();
         assert_eq!(engine.snapshot.slot, 1);
         assert!(engine.snapshot.active_rule.is_none());

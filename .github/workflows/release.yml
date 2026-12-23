@@ -102,10 +102,17 @@ jobs:
           cp "${PKG_DIR}.tar.gz" "${STABLE_ARCHIVE}"
           sha256sum "${STABLE_ARCHIVE}" > "${STABLE_ARCHIVE}.sha256"
 
+          DEB_FILE="g502-hub_${{ steps.version_step.outputs.clean_version }}_amd64.deb"
+          chmod +x packaging/deb/build.sh
+          ./packaging/deb/build.sh "${{ steps.version_step.outputs.clean_version }}" amd64 "${DEB_FILE}"
+          sha256sum "${DEB_FILE}" > "${DEB_FILE}.sha256"
+
           echo "versioned_archive=${PKG_DIR}.tar.gz" >> "$GITHUB_OUTPUT"
           echo "versioned_sha=${PKG_DIR}.tar.gz.sha256" >> "$GITHUB_OUTPUT"
           echo "stable_archive=${STABLE_ARCHIVE}" >> "$GITHUB_OUTPUT"
           echo "stable_sha=${STABLE_ARCHIVE}.sha256" >> "$GITHUB_OUTPUT"
+          echo "deb_file=${DEB_FILE}" >> "$GITHUB_OUTPUT"
+          echo "deb_sha=${DEB_FILE}.sha256" >> "$GITHUB_OUTPUT"
 
       - name: Publish GitHub Release
         uses: softprops/action-gh-release@v2
@@ -120,5 +127,7 @@ jobs:
             ${{ steps.package.outputs.versioned_sha }}
             ${{ steps.package.outputs.stable_archive }}
             ${{ steps.package.outputs.stable_sha }}
+            ${{ steps.package.outputs.deb_file }}
+            ${{ steps.package.outputs.deb_sha }}
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

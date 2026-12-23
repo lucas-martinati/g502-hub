@@ -3,7 +3,10 @@ use crate::{
     colors::{hex_to_rgb, rgb_to_hex},
     i18n::{Lang, tr, tr_fmt},
     state::{SharedState, default_led},
-    widgets::{ColorPicker, clear_box, color_dot, radio_group, scale_row},
+    widgets::{
+        ColorPicker, TextStyle, clear_box, color_dot, draw_pango, radio_group, rounded_rect_path,
+        scale_row,
+    },
 };
 use g502_hub::{effects, model::Led};
 use gtk4::prelude::*;
@@ -84,6 +87,7 @@ fn mutate_onboard_leds(state: &SharedState, update: impl Fn(&mut Led), force_pre
 pub struct LightingPage {
     pub root: gtk4::Box,
     last_sig: Rc<RefCell<String>>,
+    preview_da: Rc<RefCell<Option<gtk4::DrawingArea>>>,
 }
 
 impl LightingPage {
@@ -96,10 +100,14 @@ impl LightingPage {
         Self {
             root,
             last_sig: Rc::new(RefCell::new(String::new())),
+            preview_da: Rc::new(RefCell::new(None)),
         }
     }
 
     pub fn refresh(&self, state: &SharedState, on_change: &Rc<dyn Fn()>) {
+        if let Some(da) = self.preview_da.borrow().as_ref() {
+            da.queue_draw();
+        }
         let st = state.borrow();
         let Some(p) = st.draft.as_ref() else {
             return;
@@ -117,6 +125,12 @@ impl LightingPage {
             .unwrap_or("wave")
             .to_string();
         let live_opts = st.settings["live"]["options"].clone();
+        let rule_light_name = st.snap.active_rule.as_ref().and_then(|r| {
+            r["lighting"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(|_| r["name"].as_str().unwrap_or("Rule").to_string())
+        });
         let dpi_levels: Vec<u16> = p
             .dpi
             .iter()
@@ -129,8 +143,8 @@ impl LightingPage {
             .to_string();
 
         let sig = format!(
-            "{slot}|{:?}|{lmode}|{zone}|{same}|{}|{live_on}|{live_effect}|{audio_style}|{:?}",
-            lang, led.effect, dpi_levels
+            "{slot}|{lang:?}|{lmode}|{zone}|{same}|{}|{live_on}|{live_effect}|{audio_style}|{dpi_levels:?}|{rule_light_name:?}",
+            led.effect
         );
         drop(st);
 
@@ -138,7 +152,18 @@ impl LightingPage {
             return;
         }
         *self.last_sig.borrow_mut() = sig;
+        *self.preview_da.borrow_mut() = None;
         clear_box(&self.root);
+
+        if let Some(rname) = rule_light_name {
+            let banner = adw::Banner::new(&tr_fmt(
+                lang,
+                "light.rule_override",
+                &[("name", &rname)],
+            ));
+            banner.set_revealed(true);
+            self.root.append(&banner);
+        }
 
         let mode_bar = {
             let (s, cb) = (state.clone(), on_change.clone());
@@ -499,6 +524,13 @@ impl LightingPage {
                 self.root.append(&g);
             }
             "screen" => {
+                let preview_grp = adw::PreferencesGroup::new();
+                preview_grp.set_title(tr(lang, "light.screen_preview"));
+                let da = build_screen_preview(state.clone());
+                *self.preview_da.borrow_mut() = Some(da.clone());
+                preview_grp.add(&da);
+                self.root.append(&preview_grp);
+
                 let g = adw::PreferencesGroup::new();
                 g.set_title(tr(lang, "light.screen_title"));
 
@@ -611,4 +643,102 @@ impl LightingPage {
             _ => {}
         }
     }
+}
+
+fn area_rect(area: &str, w: f64, h: f64) -> (f64, f64, f64, f64) {
+    match area {
+        "center" => (w * 0.1875, h * 0.139, w * 0.61, h * 0.694),
+        "left" => (2.0, 2.0, w * 0.328 - 2.0, h - 4.0),
+        "right" => (w * 0.656, 2.0, w * 0.344 - 2.0, h - 4.0),
+        "top" => (2.0, 2.0, w - 4.0, h * 0.305 - 2.0),
+        "bottom" => (2.0, h * 0.667, w - 4.0, h * 0.333 - 2.0),
+        _ => (2.0, 2.0, w - 4.0, h - 4.0),
+    }
+}
+
+fn build_screen_preview(state: SharedState) -> gtk4::DrawingArea {
+    let da = gtk4::DrawingArea::new();
+    da.set_content_height(152);
+    da.set_hexpand(true);
+    da.set_draw_func(move |_, cr, wi, hi| {
+        let (w, h) = (wi as f64, hi as f64);
+        rounded_rect_path(cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
+        cr.save().ok();
+        cr.clip();
+
+        cr.set_source_rgb(0.06, 0.07, 0.09);
+        let _ = cr.paint();
+
+        let (lang, frame, dpi_area, logo_area) = {
+            let st = state.borrow();
+            let opts = &st.settings["live"]["options"]["screen"];
+            (
+                st.lang,
+                st.screen_preview.clone(),
+                opts["dpi_area"].as_str().unwrap_or("screen").to_string(),
+                opts["logo_area"].as_str().unwrap_or("center").to_string(),
+            )
+        };
+
+        if let Some(rgb) = frame {
+            let cw = w / 32.0;
+            let ch = h / 18.0;
+            for y in 0..18 {
+                for x in 0..32 {
+                    let i = (y * 32 + x) * 3;
+                    cr.set_source_rgb(
+                        rgb[i] as f64 / 255.0,
+                        rgb[i + 1] as f64 / 255.0,
+                        rgb[i + 2] as f64 / 255.0,
+                    );
+                    cr.rectangle(x as f64 * cw, y as f64 * ch, cw + 0.6, ch + 0.6);
+                    let _ = cr.fill();
+                }
+            }
+        } else {
+            draw_pango(
+                cr,
+                tr(lang, "light.screen_preview_waiting"),
+                (w / 2.0, h / 2.0),
+                TextStyle {
+                    font: "Sans 9.5",
+                    rgba: (0.75, 0.78, 0.85, 0.65),
+                    align: 0.5,
+                    valign: 0.5,
+                },
+            );
+        }
+
+        // Zones DPI (cyan) et Logo G (blanc)
+        for (area, rgba, tag, pad_y) in [
+            (&dpi_area, (0.0, 0.72, 0.99, 0.92), "DPI", 10.0),
+            (&logo_area, (1.0, 1.0, 1.0, 0.88), "G", 24.0),
+        ] {
+            let (rx, ry, rw, rh) = area_rect(area, w, h);
+            rounded_rect_path(cr, rx + 2.0, ry + 2.0, (rw - 4.0).max(8.0), (rh - 4.0).max(8.0), 7.0);
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, 0.10);
+            let _ = cr.fill_preserve();
+            cr.set_source_rgba(rgba.0, rgba.1, rgba.2, rgba.3);
+            cr.set_line_width(1.6);
+            let _ = cr.stroke();
+            draw_pango(
+                cr,
+                tag,
+                (rx + 10.0, ry + pad_y),
+                TextStyle {
+                    font: "Sans Bold 8.5",
+                    rgba,
+                    align: 0.0,
+                    valign: 0.5,
+                },
+            );
+        }
+
+        cr.restore().ok();
+        rounded_rect_path(cr, 0.5, 0.5, w - 1.0, h - 1.0, 12.0);
+        cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
+        cr.set_line_width(1.0);
+        let _ = cr.stroke();
+    });
+    da
 }

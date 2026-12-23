@@ -1,16 +1,24 @@
 //! Système d'internationalisation centralisé basé sur `locales/*.json`.
-//! Pour ajouter une langue : ajouter `locales/<code >.json`, une variante dans `Lang` et sa ligne dans `catalog`.
+//! Pour ajouter une langue : ajouter `locales/<code>.json`, une variante dans `Lang` / `LangPref` et sa ligne dans `catalog`.
 use g502_hub::parity;
 use serde_json::Value;
 use std::{collections::HashMap, sync::OnceLock};
 
 const EN_JSON: &str = include_str!("../../../locales/en.json");
 const FR_JSON: &str = include_str!("../../../locales/fr.json");
+const DE_JSON: &str = include_str!("../../../locales/de.json");
+const ES_JSON: &str = include_str!("../../../locales/es.json");
+const IT_JSON: &str = include_str!("../../../locales/it.json");
+const PT_JSON: &str = include_str!("../../../locales/pt.json");
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Lang {
     En,
     Fr,
+    De,
+    Es,
+    It,
+    Pt,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -18,6 +26,10 @@ pub enum LangPref {
     Auto,
     En,
     Fr,
+    De,
+    Es,
+    It,
+    Pt,
 }
 
 impl Lang {
@@ -25,25 +37,45 @@ impl Lang {
         match self {
             Self::En => "English",
             Self::Fr => "Français",
+            Self::De => "Deutsch",
+            Self::Es => "Español",
+            Self::It => "Italiano",
+            Self::Pt => "Português",
         }
     }
 }
 
 impl LangPref {
-    pub const ALL: &'static [Self] = &[Self::Auto, Self::Fr, Self::En];
+    pub const ALL: &'static [Self] = &[
+        Self::Auto,
+        Self::En,
+        Self::Fr,
+        Self::De,
+        Self::Es,
+        Self::It,
+        Self::Pt,
+    ];
 
     pub fn code(self) -> &'static str {
         match self {
             Self::Auto => "auto",
             Self::En => "en",
             Self::Fr => "fr",
+            Self::De => "de",
+            Self::Es => "es",
+            Self::It => "it",
+            Self::Pt => "pt",
         }
     }
 
     pub fn from_code(s: &str) -> Self {
         match s.to_lowercase().as_str() {
-            "fr" => Self::Fr,
             "en" => Self::En,
+            "fr" => Self::Fr,
+            "de" => Self::De,
+            "es" => Self::Es,
+            "it" => Self::It,
+            "pt" => Self::Pt,
             _ => Self::Auto,
         }
     }
@@ -53,6 +85,17 @@ impl LangPref {
             Self::Auto => detect_system_lang(),
             Self::En => Lang::En,
             Self::Fr => Lang::Fr,
+            Self::De => Lang::De,
+            Self::Es => Lang::Es,
+            Self::It => Lang::It,
+            Self::Pt => Lang::Pt,
+        }
+    }
+
+    pub fn display_label(self, ui_lang: Lang) -> &'static str {
+        match self {
+            Self::Auto => tr(ui_lang, "settings.auto"),
+            other => other.resolve().native_name(),
         }
     }
 }
@@ -71,6 +114,18 @@ pub fn detect_system_lang() -> Lang {
             if first.starts_with("fr") {
                 return Lang::Fr;
             }
+            if first.starts_with("de") {
+                return Lang::De;
+            }
+            if first.starts_with("es") {
+                return Lang::Es;
+            }
+            if first.starts_with("it") {
+                return Lang::It;
+            }
+            if first.starts_with("pt") {
+                return Lang::Pt;
+            }
             return Lang::En;
         }
     }
@@ -84,9 +139,17 @@ fn parse_catalog(src: &str) -> HashMap<String, String> {
 fn catalog(lang: Lang) -> &'static HashMap<String, String> {
     static EN: OnceLock<HashMap<String, String>> = OnceLock::new();
     static FR: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static DE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static ES: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static IT: OnceLock<HashMap<String, String>> = OnceLock::new();
+    static PT: OnceLock<HashMap<String, String>> = OnceLock::new();
     match lang {
         Lang::En => EN.get_or_init(|| parse_catalog(EN_JSON)),
         Lang::Fr => FR.get_or_init(|| parse_catalog(FR_JSON)),
+        Lang::De => DE.get_or_init(|| parse_catalog(DE_JSON)),
+        Lang::Es => ES.get_or_init(|| parse_catalog(ES_JSON)),
+        Lang::It => IT.get_or_init(|| parse_catalog(IT_JSON)),
+        Lang::Pt => PT.get_or_init(|| parse_catalog(PT_JSON)),
     }
 }
 
@@ -155,6 +218,9 @@ pub fn assignment_label(
     raw: &str,
     typing: &HashMap<char, (u8, u16)>,
 ) -> String {
+    if let Some(toggle_binding) = parity::toggle_on(settings, slot, layer, btn) {
+        return format!("↻ {}", binding_label(lang, &toggle_binding, typing));
+    }
     if let Some(mid) = parity::macro_on(settings, slot, layer, btn, raw)
         && let Some(m) = settings["macros"]
             .as_array()
@@ -173,7 +239,9 @@ mod tests {
     #[test]
     fn locale_catalogs_have_identical_keys() {
         let en: BTreeSet<&String> = catalog(Lang::En).keys().collect();
-        let fr: BTreeSet<&String> = catalog(Lang::Fr).keys().collect();
-        assert_eq!(en, fr, "Locale key mismatch between en.json and fr.json");
+        for lang in [Lang::Fr, Lang::De, Lang::Es, Lang::It, Lang::Pt] {
+            let cur: BTreeSet<&String> = catalog(lang).keys().collect();
+            assert_eq!(en, cur, "Locale key mismatch for {lang:?}");
+        }
     }
 }

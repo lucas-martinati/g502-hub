@@ -131,6 +131,16 @@ impl RulesPage {
         let live_grp = adw::PreferencesGroup::new();
         live_grp.set_title(tr(lang, "rules.live_title"));
         let live_row = adw::ActionRow::new();
+        if let Some(art_path) = live_art_path(&ctx)
+            && let Ok(tex) = gtk4::gdk::Texture::from_filename(&art_path)
+        {
+            let pic = gtk4::Picture::for_paintable(&tex);
+            pic.set_size_request(44, 44);
+            pic.set_content_fit(gtk4::ContentFit::Cover);
+            pic.set_valign(gtk4::Align::Center);
+            pic.add_css_class("card");
+            live_row.add_prefix(&pic);
+        }
         let active_id = active_rule
             .as_ref()
             .and_then(|r| r["id"].as_str())
@@ -242,7 +252,7 @@ impl RulesPage {
         tbox.set_selection_mode(gtk4::SelectionMode::None);
         tbox.set_column_spacing(8);
         tbox.set_row_spacing(8);
-        for tpl in parity::templates() {
+        for tpl in parity::all_templates() {
             let label = tpl["name"]
                 .as_str()
                 .unwrap_or(tr(lang, "rules.template_fallback"))
@@ -611,4 +621,25 @@ fn build_rule_row(
     row.add_suffix(&edit);
     row.add_suffix(&del);
     row
+}
+
+fn live_art_path(ctx: &g502_hub::context::Context) -> Option<std::path::PathBuf> {
+    if let Some(path) = ctx.game.as_ref().and_then(|g| g.art.as_ref())
+        && path.is_file()
+    {
+        return Some(path.clone());
+    }
+    for m in &ctx.media {
+        if let Some(raw) = m
+            .art_url
+            .strip_prefix("file://localhost")
+            .or_else(|| m.art_url.strip_prefix("file://"))
+        {
+            let p = std::path::PathBuf::from(raw.replace("%20", " "));
+            if p.is_file() {
+                return Some(p);
+            }
+        }
+    }
+    None
 }

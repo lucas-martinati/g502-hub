@@ -22,6 +22,8 @@ pub struct Media {
     pub artist: String,
     pub album: String,
     pub url: String,
+    #[serde(default)]
+    pub art_url: String,
     pub status: String,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
@@ -205,6 +207,7 @@ fn media(bus: &Connection) -> Result<Vec<Media>> {
                 artist,
                 album: meta_string(&meta, "xesam:album"),
                 url: meta_string(&meta, "xesam:url"),
+                art_url: meta_string(&meta, "mpris:artUrl"),
                 status,
             })
         })();
@@ -511,6 +514,24 @@ impl Drop for Watcher {
         }
     }
 }
+pub fn matching_media<'a>(rule: &Value, ctx: &'a Context) -> Option<&'a Media> {
+    if rule["trigger"].as_str() != Some("media") {
+        return None;
+    }
+    let want = rule["value"].as_str().unwrap_or("").trim().to_lowercase();
+    if want.is_empty() {
+        return None;
+    }
+    ctx.media.iter().find(|m| {
+        m.status == "Playing"
+            && format!(
+                "{} {} {} {} {}",
+                m.player, m.title, m.artist, m.album, m.url
+            )
+            .to_lowercase()
+            .contains(&want)
+    })
+}
 pub fn matches(rule: &Value, ctx: &Context) -> bool {
     if !rule["enabled"].as_bool().unwrap_or(true) {
         return false;
@@ -526,12 +547,7 @@ pub fn matches(rule: &Value, ctx: &Context) -> bool {
             .is_some_and(|g| want == "any" || g.appid.to_string() == want),
         "app" => ctx.app.to_lowercase() == want,
         "title" => ctx.title.to_lowercase().contains(&want),
-        "media" => ctx.media.iter().any(|m| {
-            m.status == "Playing"
-                && format!("{} {} {} {}", m.title, m.artist, m.album, m.url)
-                    .to_lowercase()
-                    .contains(&want)
-        }),
+        "media" => matching_media(rule, ctx).is_some(),
         _ => false,
     }
 }

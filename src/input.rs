@@ -426,17 +426,51 @@ fn key_events(out: &mut Vec<Event>, mods: u8, usage: u8, down: bool) -> Result<(
     }
     Ok(())
 }
-pub fn expand(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Vec<Event>> {
-    let steps = m["steps"]
-        .as_array()
-        .context("Macro steps must be an array")?;
+pub fn is_toggleable(raw_str: &str) -> bool {
+    let Ok(raw) = binding(raw_str) else {
+        return false;
+    };
+    match raw {
+        [128, 2, mods, usage] => mods != 0 || usage != 0,
+        [128, 1, a, b] => (u16::from_be_bytes([a, b]) & 0x1F) != 0,
+        _ => false,
+    }
+}
+
+pub fn toggle_events(raw_str: &str) -> Result<Vec<Event>> {
+    let raw = binding(raw_str)?;
+    let mut out = Vec::new();
+    match raw {
+        [128, 2, mods, usage] if mods != 0 || usage != 0 => {
+            key_events(&mut out, mods, usage, true)?;
+        }
+        [128, 1, a, b] => {
+            let mask = u16::from_be_bytes([a, b]) & 0x1F;
+            ensure!(mask != 0, "Binding cannot be toggled");
+            for i in 0..5u16 {
+                if mask & (1 << i) != 0 {
+                    out.push(Event::Key(0x110 + i, true));
+                }
+            }
+        }
+        _ => bail!("Binding cannot be toggled"),
+    }
+    Ok(out)
+}
+
+pub fn normalize_macro_mode(mode: &str) -> &str {
+    match mode {
+        "while_held" => "while-held",
+        other => other,
+    }
+}
+
+pub fn expand_steps(
+    steps: &[Value],
+    gap: u64,
+    typing: &HashMap<char, (u8, u16)>,
+) -> Result<Vec<Event>> {
     ensure!(steps.len() <= 4096, "Macro too long");
-    let mode = m["mode"].as_str().unwrap_or("once");
-    ensure!(
-        ["once", "while-held", "toggle"].contains(&mode),
-        "Invalid macro mode"
-    );
-    let gap = m["gap_ms"].as_u64().unwrap_or(0);
     ensure!(gap <= 10000, "Macro gap too large");
     let mut out = vec![];
     for (i, s) in steps.iter().enumerate() {
@@ -444,12 +478,17 @@ pub fn expand(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Vec<Event>
             out.push(Event::Wait(gap));
         }
         let a = &s["args"];
+        let hold_ms = a["hold_ms"].as_u64().unwrap_or(0);
+        ensure!(hold_ms <= 60000, "Hold time too long");
         match s["kind"].as_str().context("Missing macro step kind")? {
             "key" | "key-down" | "key-up" => {
                 let (m, u) = combo(a["combo"].as_str().context("Missing key combo")?)?;
                 match s["kind"].as_str().unwrap() {
                     "key" => {
                         key_events(&mut out, m, u, true)?;
+                        if hold_ms > 0 {
+                            out.push(Event::Wait(hold_ms));
+                        }
                         key_events(&mut out, m, u, false)?;
                     }
                     "key-down" => key_events(&mut out, m, u, true)?,
@@ -492,6 +531,9 @@ pub fn expand(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Vec<Event>
                 match s["kind"].as_str().unwrap() {
                     "click" => {
                         out.push(Event::Key(code, true));
+                        if hold_ms > 0 {
+                            out.push(Event::Wait(hold_ms));
+                        }
                         out.push(Event::Key(code, false));
                     }
                     "button-down" => out.push(Event::Key(code, true)),
@@ -499,7 +541,10 @@ pub fn expand(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Vec<Event>
                 }
             }
             "scroll" | "hscroll" => {
-                let n = a["amount"].as_i64().context("Missing scroll amount")?;
+                let n = a["amount"]
+                    .as_i64()
+                    .or_else(|| a["dy"].as_i64())
+                    .context("Missing scroll amount")?;
                 ensure!((-1000..=1000).contains(&n), "Scroll amount too large");
                 out.push(Event::Rel(
                     if s["kind"] == "scroll" { 8 } else { 6 },
@@ -514,7 +559,19 @@ pub fn expand(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Vec<Event>
                 }
             }
             "media" => {
-                let code = media_evdev(consumer(a["key"].as_str().context("Missing media key")?)?)?;
+                let key_name = a["key"]
+                    .as_str()
+                    .or_else(|| a["action"].as_str())
+                    .context("Missing media key")?;
+                let mapped = match key_name {
+                    "play" => "play-pause",
+                    "next" => "next-track",
+                    "prev" => "prev-track",
+                    "vol-up" => "volume-up",
+                    "vol-down" => "volume-down",
+                    other => other,
+                };
+                let code = media_evdev(consumer(mapped)?)?;
                 out.push(Event::Key(code, true));
                 out.push(Event::Key(code, false));
             }
@@ -522,6 +579,55 @@ pub fn expand(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Vec<Event>
         }
     }
     Ok(out)
+}
+
+pub fn expand(m: &Value, typing: &HashMap<char, (u8, u16)>) -> Result<Vec<Event>> {
+    let steps = m["steps"]
+        .as_array()
+        .context("Macro steps must be an array")?;
+    let mode = normalize_macro_mode(m["mode"].as_str().unwrap_or("once"));
+    ensure!(
+        ["once", "while-held", "toggle", "sequence"].contains(&mode),
+        "Invalid macro mode"
+    );
+    let gap = m["gap_ms"].as_u64().unwrap_or(0);
+    if mode == "sequence" {
+        let mut all = expand_steps(steps, gap, typing)?;
+        if let Some(hold) = m["hold_steps"].as_array() {
+            all.extend(expand_steps(hold, gap, typing)?);
+        }
+        if let Some(rel) = m["release_steps"].as_array() {
+            all.extend(expand_steps(rel, gap, typing)?);
+        }
+        return Ok(all);
+    }
+    expand_steps(steps, gap, typing)
+}
+
+pub fn expand_sequence(
+    m: &Value,
+    typing: &HashMap<char, (u8, u16)>,
+) -> Result<(Vec<Event>, Vec<Event>, Vec<Event>)> {
+    let gap = m["gap_ms"].as_u64().unwrap_or(0);
+    let press = expand_steps(
+        m["steps"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+        gap,
+        typing,
+    )?;
+    let hold = expand_steps(
+        m["hold_steps"].as_array().map(Vec::as_slice).unwrap_or(&[]),
+        gap,
+        typing,
+    )?;
+    let release = expand_steps(
+        m["release_steps"]
+            .as_array()
+            .map(Vec::as_slice)
+            .unwrap_or(&[]),
+        gap,
+        typing,
+    )?;
+    Ok((press, hold, release))
 }
 #[repr(C)]
 struct InputEvent {
@@ -641,6 +747,7 @@ impl Drop for Backend {
 }
 struct Run {
     cancel: Arc<AtomicBool>,
+    released: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
     mode: String,
     thread: thread::JoinHandle<()>,
@@ -670,60 +777,96 @@ fn wait_until(cancel: &AtomicBool, end: Instant) {
         );
     }
 }
-impl Player {
-    pub fn press(&mut self, key: String, events: Vec<Event>, mode: &str) -> Result<()> {
-        self.reap();
-        if let Some(run) = self.runs.get(&key) {
-            if mode == "toggle" {
-                run.cancel.store(true, Ordering::Relaxed);
-            }
-            return Ok(());
+fn wait_until_either(a: &AtomicBool, b: &AtomicBool, end: Instant) {
+    while !a.load(Ordering::Relaxed) && !b.load(Ordering::Relaxed) && Instant::now() < end {
+        thread::sleep(
+            end.saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(10)),
+        );
+    }
+}
+fn play_slice(
+    events: &[Event],
+    stop: &AtomicBool,
+    backend: &Arc<Mutex<Backend>>,
+    held: &mut HashMap<u16, u32>,
+) -> Result<()> {
+    for e in events {
+        if stop.load(Ordering::Relaxed) {
+            break;
         }
+        match *e {
+            Event::Wait(ms) => wait(stop, ms),
+            Event::Key(code, down) => {
+                if down {
+                    *held.entry(code).or_default() += 1;
+                    backend.lock().unwrap().key(code, true)?;
+                } else if let Some(n) = held.get_mut(&code)
+                    && *n > 0
+                {
+                    *n -= 1;
+                    backend.lock().unwrap().key(code, false)?;
+                }
+                wait(stop, 4);
+            }
+            Event::Rel(code, n) => {
+                let mut b = backend.lock().unwrap();
+                b.emit(2, code, n)?;
+                b.emit(0, 0, 0)?;
+            }
+        }
+    }
+    Ok(())
+}
+fn release_held(backend: &Arc<Mutex<Backend>>, held: HashMap<u16, u32>) {
+    for (code, n) in held {
+        for _ in 0..n {
+            let _ = backend.lock().unwrap().key(code, false);
+        }
+    }
+}
+impl Player {
+    fn ensure_backend(&mut self) -> Result<Arc<Mutex<Backend>>> {
         if self.backend.is_none() {
             self.backend = Some(Arc::new(Mutex::new(Backend::new()?)));
             // Give udev/the compositor time to attach the first virtual keyboard.
             thread::sleep(Duration::from_millis(200));
         }
         *self.error.lock().unwrap() = None;
-        let backend = self.backend.as_ref().unwrap().clone();
+        Ok(self.backend.as_ref().unwrap().clone())
+    }
+    pub fn press(&mut self, key: String, events: Vec<Event>, mode: &str) -> Result<()> {
+        self.reap();
+        let mode = normalize_macro_mode(mode);
+        if let Some(run) = self.runs.get(&key) {
+            if matches!(run.mode.as_str(), "toggle" | "latch") {
+                run.cancel.store(true, Ordering::Relaxed);
+            }
+            return Ok(());
+        }
+        let backend = self.ensure_backend()?;
         let cancel = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicBool::new(false));
         let finished = Arc::new(AtomicBool::new(false));
         let c = cancel.clone();
         let f = finished.clone();
-        let mode = mode.to_owned();
-        let once = mode == "once";
+        let mode_owned = mode.to_owned();
+        let is_once = mode == "once";
+        let is_latch = mode == "latch";
         let error = self.error.clone();
         let thread = thread::spawn(move || {
             let mut held = HashMap::<u16, u32>::new();
             let result = (|| -> Result<()> {
                 loop {
                     let start = Instant::now();
-                    for e in &events {
-                        if c.load(Ordering::Relaxed) {
-                            break;
+                    play_slice(&events, &c, &backend, &mut held)?;
+                    if is_latch {
+                        while !c.load(Ordering::Relaxed) {
+                            thread::sleep(Duration::from_millis(10));
                         }
-                        match *e {
-                            Event::Wait(ms) => wait(&c, ms),
-                            Event::Key(code, down) => {
-                                if down {
-                                    *held.entry(code).or_default() += 1;
-                                    backend.lock().unwrap().key(code, true)?;
-                                } else if let Some(n) = held.get_mut(&code)
-                                    && *n > 0
-                                {
-                                    *n -= 1;
-                                    backend.lock().unwrap().key(code, false)?;
-                                }
-                                wait(&c, 4);
-                            }
-                            Event::Rel(code, n) => {
-                                let mut b = backend.lock().unwrap();
-                                b.emit(2, code, n)?;
-                                b.emit(0, 0, 0)?;
-                            }
-                        }
+                        break;
                     }
-                    if once || c.load(Ordering::Relaxed) {
+                    if is_once || c.load(Ordering::Relaxed) {
                         break;
                     }
                     // The 10 ms floor includes the key events and their pacing.
@@ -734,29 +877,95 @@ impl Player {
             if let Err(e) = result {
                 *error.lock().unwrap() = Some(e.to_string());
             }
-            for (code, n) in held {
-                for _ in 0..n {
-                    let _ = backend.lock().unwrap().key(code, false);
-                }
-            }
+            release_held(&backend, held);
             f.store(true, Ordering::Relaxed);
         });
         self.runs.insert(
             key,
             Run {
                 cancel,
+                released,
                 finished,
-                mode,
+                mode: mode_owned,
                 thread,
             },
         );
         Ok(())
     }
+    pub fn press_sequence(
+        &mut self,
+        key: String,
+        press_ev: Vec<Event>,
+        hold_ev: Vec<Event>,
+        release_ev: Vec<Event>,
+    ) -> Result<()> {
+        self.reap();
+        if self.runs.contains_key(&key) {
+            return Ok(());
+        }
+        let backend = self.ensure_backend()?;
+        let cancel = Arc::new(AtomicBool::new(false));
+        let released = Arc::new(AtomicBool::new(false));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (c, r, f) = (cancel.clone(), released.clone(), finished.clone());
+        let error = self.error.clone();
+        let thread = thread::spawn(move || {
+            let mut held = HashMap::<u16, u32>::new();
+            let result = (|| -> Result<()> {
+                play_slice(&press_ev, &c, &backend, &mut held)?;
+                while !r.load(Ordering::Relaxed) && !c.load(Ordering::Relaxed) {
+                    if hold_ev.is_empty() {
+                        thread::sleep(Duration::from_millis(10));
+                    } else {
+                        let start = Instant::now();
+                        play_slice(&hold_ev, &r, &backend, &mut held)?;
+                        if r.load(Ordering::Relaxed) || c.load(Ordering::Relaxed) {
+                            break;
+                        }
+                        wait_until_either(&r, &c, start + Duration::from_millis(10));
+                    }
+                }
+                if !c.load(Ordering::Relaxed) && !release_ev.is_empty() {
+                    play_slice(&release_ev, &c, &backend, &mut held)?;
+                }
+                Ok(())
+            })();
+            if let Err(e) = result {
+                *error.lock().unwrap() = Some(e.to_string());
+            }
+            release_held(&backend, held);
+            f.store(true, Ordering::Relaxed);
+        });
+        self.runs.insert(
+            key,
+            Run {
+                cancel,
+                released,
+                finished,
+                mode: "sequence".into(),
+                thread,
+            },
+        );
+        Ok(())
+    }
+    pub fn unlatch(&mut self, predicate: impl Fn(&str) -> bool) -> bool {
+        self.reap();
+        let mut hit = false;
+        for (k, r) in &self.runs {
+            if r.mode == "latch" && !r.finished.load(Ordering::Relaxed) && predicate(k) {
+                r.cancel.store(true, Ordering::Relaxed);
+                hit = true;
+            }
+        }
+        hit
+    }
     pub fn release(&mut self, key: &str) {
-        if let Some(r) = self.runs.get(key)
-            && r.mode == "while-held"
-        {
-            r.cancel.store(true, Ordering::Relaxed);
+        if let Some(r) = self.runs.get(key) {
+            if r.mode == "while-held" {
+                r.cancel.store(true, Ordering::Relaxed);
+            } else if r.mode == "sequence" {
+                r.released.store(true, Ordering::Relaxed);
+            }
         }
     }
     pub fn reap(&mut self) {
@@ -775,6 +984,7 @@ impl Player {
     pub fn stop_all(&mut self) {
         for r in self.runs.values() {
             r.cancel.store(true, Ordering::Relaxed);
+            r.released.store(true, Ordering::Relaxed);
         }
         for (_, r) in self.runs.drain() {
             let _ = r.thread.join();
@@ -982,6 +1192,58 @@ mod playback_tests {
             onboard_macro(&e).unwrap(),
             vec![0x43, 1, 0, 0x43, 0, 6, 0x44, 0, 6, 0x44, 1, 0, 255]
         );
+    }
+    #[test]
+    fn hold_ms_inserts_wait_between_press_and_release() {
+        let m = serde_json::json!({
+            "mode": "once",
+            "steps": [
+                {"kind": "key", "args": {"combo": "a", "hold_ms": 120}},
+                {"kind": "click", "args": {"button": "left", "hold_ms": 45}}
+            ]
+        });
+        let e = expand(&m, &HashMap::new()).unwrap();
+        assert_eq!(
+            e,
+            vec![
+                Event::Key(30, true),
+                Event::Wait(120),
+                Event::Key(30, false),
+                Event::Key(0x110, true),
+                Event::Wait(45),
+                Event::Key(0x110, false),
+            ]
+        );
+    }
+    #[test]
+    fn latch_holds_until_unlatched_across_layers() {
+        let (mut p, _reader) = player();
+        assert!(is_toggleable("key:shift"));
+        assert!(is_toggleable("left"));
+        assert!(!is_toggleable("dpi-up"));
+        let ev = toggle_events("key:lctrl").unwrap();
+        p.press("1:0:4".into(), ev, "latch").unwrap();
+        until(|| p.backend.as_ref().unwrap().lock().unwrap().pressed.get(&29) == Some(&1));
+        assert!(p.unlatch(|k| k.ends_with(":4")));
+        until(|| p.runs["1:0:4"].finished.load(Ordering::Relaxed));
+        p.reap();
+        assert_eq!(p.backend.as_ref().unwrap().lock().unwrap().pressed[&29], 0);
+    }
+    #[test]
+    fn sequence_plays_press_then_hold_then_release() {
+        let (mut p, _reader) = player();
+        p.press_sequence(
+            "seq".into(),
+            vec![Event::Key(30, true)],
+            vec![Event::Wait(10)],
+            vec![Event::Key(30, false)],
+        )
+        .unwrap();
+        until(|| p.backend.as_ref().unwrap().lock().unwrap().pressed.get(&30) == Some(&1));
+        p.release("seq");
+        until(|| p.runs["seq"].finished.load(Ordering::Relaxed));
+        p.reap();
+        assert_eq!(p.backend.as_ref().unwrap().lock().unwrap().pressed[&30], 0);
     }
 }
 

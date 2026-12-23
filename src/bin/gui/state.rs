@@ -78,6 +78,7 @@ pub struct AppState {
     pub selected_macro_id: Option<String>,
     pub macro_draft: Option<Value>,
     pub macro_dirty: bool,
+    pub macro_phase: usize,
     pub selected_macro_step: Option<usize>,
     pub recording: bool,
     pub record_keys: HashMap<u32, String>,
@@ -91,6 +92,7 @@ pub struct AppState {
     pub gsi: Value,
     pub seen_apps: Vec<String>,
     pub seen_media: Vec<String>,
+    pub screen_preview: Option<Vec<u8>>,
 
     pub photo_revision: u64,
     pub photo_job: Option<Instant>,
@@ -106,6 +108,9 @@ pub struct AppState {
 
     pub last_settings_send: Option<Instant>,
     pub last_led_preview: Option<Instant>,
+    pub dpi_preview_pending: Option<u16>,
+    pub dpi_preview_sent_at: Option<Instant>,
+    pub dpi_live_ok: bool,
     pub last_poll: Instant,
     pub close_after_save: bool,
     pub state_rev: u64,
@@ -176,6 +181,7 @@ impl AppState {
             selected_macro_id: None,
             macro_draft: None,
             macro_dirty: false,
+            macro_phase: 0,
             selected_macro_step: None,
             recording: false,
             record_keys: HashMap::new(),
@@ -188,6 +194,7 @@ impl AppState {
             gsi: json!({}),
             seen_apps: vec![],
             seen_media: vec![],
+            screen_preview: None,
             photo_revision: 0,
             photo_job: None,
             access_job: false,
@@ -201,6 +208,9 @@ impl AppState {
             pending_toasts: vec![],
             last_settings_send: None,
             last_led_preview: None,
+            dpi_preview_pending: None,
+            dpi_preview_sent_at: None,
+            dpi_live_ok: true,
             last_poll: Instant::now() - Duration::from_secs(5),
             close_after_save: false,
             state_rev: 1,
@@ -332,7 +342,51 @@ impl AppState {
     }
 
     pub fn preview_dpi(&mut self, dpi: u16) {
+        if !self.snap.connected || !self.dpi_live_ok {
+            return;
+        }
+        self.dpi_preview_pending = Some(dpi);
+        self.flush_dpi_preview();
+    }
+
+    pub fn flush_dpi_preview(&mut self) {
+        if !self.snap.connected || !self.dpi_live_ok {
+            self.dpi_preview_pending = None;
+            return;
+        }
+        let Some(dpi) = self.dpi_preview_pending else {
+            return;
+        };
+        if self
+            .dpi_preview_sent_at
+            .is_some_and(|t| t.elapsed() < Duration::from_millis(40))
+        {
+            return;
+        }
+        self.dpi_preview_pending = None;
+        self.dpi_preview_sent_at = Some(Instant::now());
         self.send("preview_dpi", json!({"dpi": dpi}));
+    }
+
+    pub fn active_macro_phase_key(&self) -> &'static str {
+        let is_seq = self
+            .macro_draft
+            .as_ref()
+            .and_then(|d| d["mode"].as_str())
+            .is_some_and(|m| m == "sequence");
+        if !is_seq {
+            return "steps";
+        }
+        macro_phase_key(self.macro_phase)
+    }
+
+    pub fn active_macro_steps_mut(&mut self) -> Option<&mut Vec<Value>> {
+        let key = self.active_macro_phase_key();
+        let d = self.macro_draft.as_mut()?;
+        if !d[key].is_array() {
+            d[key] = json!([]);
+        }
+        d[key].as_array_mut()
     }
 
     pub fn set_active_dpi_index(&mut self, idx: usize) {
@@ -450,14 +504,27 @@ impl AppState {
             changed = true;
         }
 
-        let interval = if self.snap.connected {
-            Duration::from_millis(900)
-        } else {
+        self.flush_dpi_preview();
+
+        let want_preview = self.tab == "light"
+            && self.settings["live"]["on"].as_bool().unwrap_or(false)
+            && self.settings["live"]["effect"].as_str() == Some("screen");
+        let interval = if !self.snap.connected {
             Duration::from_millis(1600)
+        } else if want_preview {
+            Duration::from_millis(180)
+        } else {
+            Duration::from_millis(900)
         };
         if self.last_poll.elapsed() >= interval {
             self.last_poll = Instant::now();
-            self.send("snapshot", json!({}));
+            self.send(
+                "snapshot",
+                json!({
+                    "watch_context": self.tab == "rules",
+                    "want_preview": want_preview,
+                }),
+            );
         }
 
         (changed, restart_bin)
@@ -533,6 +600,14 @@ impl AppState {
                 if !was_connected && s.settings["live"]["on"].as_bool().unwrap_or(false) {
                     self.light_mode = 1;
                 }
+                if !was_connected && s.connected {
+                    self.dpi_live_ok = true;
+                }
+                self.screen_preview = s
+                    .screen_preview
+                    .as_deref()
+                    .and_then(|hex| g502_hub::model::unhex(hex).ok())
+                    .filter(|b| b.len() >= 32 * 18 * 3);
                 self.snap = s;
                 if self.snap.connected {
                     if !was_connected
@@ -630,7 +705,8 @@ impl AppState {
                     }
                 }
             }
-            "save_macro" | "delete_macro" | "assign_macro" | "activate" | "copy_profile"
+            "save_macro" | "delete_macro" | "assign_macro" | "assign_toggle" | "activate"
+            | "copy_profile"
             | "reset_profile" | "profile_enabled" | "import_profile" | "restore" | "refresh" => {
                 match result {
                     Ok(_) => self.send("snapshot", json!({})),
@@ -654,6 +730,14 @@ impl AppState {
                 }
                 Err(e) => self.notify("error", e),
             },
+            "preview_dpi" => {
+                if let Err(e) = result
+                    && e.contains("HID++ error 05")
+                {
+                    self.dpi_live_ok = false;
+                    self.dpi_preview_pending = None;
+                }
+            }
             _ => {
                 if let Err(e) = result {
                     self.notify("error", e);
@@ -661,6 +745,14 @@ impl AppState {
             }
         }
         self.bump();
+    }
+}
+
+pub fn macro_phase_key(phase: usize) -> &'static str {
+    match phase {
+        1 => "hold_steps",
+        2 => "release_steps",
+        _ => "steps",
     }
 }
 

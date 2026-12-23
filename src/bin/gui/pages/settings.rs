@@ -2,7 +2,6 @@
 use crate::{
     i18n::{Lang, LangPref, detect_system_lang, tr, tr_fmt},
     state::SharedState,
-    widgets::radio_group,
 };
 use g502_hub::desktop;
 use gtk4::prelude::*;
@@ -56,7 +55,7 @@ fn build_general_page(
     let grp_app = adw::PreferencesGroup::new();
     grp_app.set_title(tr(lang, "settings.app_mouse"));
 
-    // Langue : Auto (détection système) / Français / English
+    // Langue : Auto (détection système) + toutes les langues disponibles
     let sys_name = detect_system_lang().native_name();
     let lang_row = adw::ActionRow::new();
     lang_row.set_title(tr(lang, "settings.language"));
@@ -65,33 +64,35 @@ fn build_general_page(
     let active_lang_idx = LangPref::ALL
         .iter()
         .position(|&p| p == lang_pref)
-        .unwrap_or(0);
+        .unwrap_or(0) as u32;
     let lang_labels: Vec<&str> = LangPref::ALL
         .iter()
-        .map(|&p| match p {
-            LangPref::Auto => tr(lang, "settings.auto"),
-            LangPref::Fr => Lang::Fr.native_name(),
-            LangPref::En => Lang::En.native_name(),
-        })
+        .map(|&p| p.display_label(lang))
         .collect();
-    let (s, cb, dlg, par, rf) = (
-        state.clone(),
-        on_change.clone(),
-        dialog.clone(),
-        parent.clone(),
-        restart_fn.clone(),
-    );
-    let lang_box = radio_group(&lang_labels, active_lang_idx, false, move |i| {
-        let pref = LangPref::ALL[i];
-        if s.borrow().lang_pref != pref {
-            s.borrow_mut().set_lang_pref(pref);
-            cb();
-            dlg.close();
-            present_preferences(&s, &par, &cb, &rf);
-        }
-    });
-    lang_box.set_valign(gtk4::Align::Center);
-    lang_row.add_suffix(&lang_box);
+    let lang_dd = gtk4::DropDown::from_strings(&lang_labels);
+    lang_dd.set_selected(active_lang_idx);
+    lang_dd.set_valign(gtk4::Align::Center);
+    {
+        let (s, cb, dlg, par, rf) = (
+            state.clone(),
+            on_change.clone(),
+            dialog.clone(),
+            parent.clone(),
+            restart_fn.clone(),
+        );
+        lang_dd.connect_selected_notify(move |dd| {
+            let idx = dd.selected() as usize;
+            if let Some(&pref) = LangPref::ALL.get(idx)
+                && s.borrow().lang_pref != pref
+            {
+                s.borrow_mut().set_lang_pref(pref);
+                cb();
+                dlg.close();
+                present_preferences(&s, &par, &cb, &rf);
+            }
+        });
+    }
+    lang_row.add_suffix(&lang_dd);
     grp_app.add(&lang_row);
 
     // Photo produit G502 HERO
