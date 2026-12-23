@@ -474,17 +474,23 @@ impl ButtonsPage {
             return;
         }
 
-        // Sélecteur de catégorie segmenté propre (linked)
+        // Sélecteur de catégorie segmenté propre (linked + radio group)
         let cat_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         cat_bar.add_css_class("linked");
         cat_bar.set_homogeneous(true);
+        let mut first_cat: Option<gtk4::ToggleButton> = None;
         for (i, label) in ["Commandes", "Touches", "Média", "Macros"].into_iter().enumerate() {
             let b = gtk4::ToggleButton::with_label(label);
+            if let Some(ref g) = first_cat {
+                b.set_group(Some(g));
+            } else {
+                first_cat = Some(b.clone());
+            }
             b.set_active(cat == i);
             let s = state.clone();
             let cb = on_change.clone();
-            b.connect_clicked(move |tb| {
-                if tb.is_active() {
+            b.connect_toggled(move |tb| {
+                if tb.is_active() && s.borrow().button_category != i {
                     let mut st = s.borrow_mut();
                     st.button_category = i;
                     st.capture_binding = false;

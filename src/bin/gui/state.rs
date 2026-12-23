@@ -395,9 +395,17 @@ impl AppState {
         self.bump();
     }
 
-    pub fn set_lighting_mode(&mut self, mode: &str) {
-        self.settings["lighting"]["mode"] = json!(mode);
-        self.send("lighting", self.settings["lighting"].clone());
+    pub fn set_live_lighting(&mut self, on: bool, effect: Option<&str>) {
+        if !self.settings["live"].is_object() {
+            self.settings["live"] = json!({"on": false, "effect": "wave", "options": {}});
+        }
+        self.settings["live"]["on"] = json!(on);
+        let mut payload = json!({"on": on});
+        if let Some(eff) = effect {
+            self.settings["live"]["effect"] = json!(eff);
+            payload["effect"] = json!(eff);
+        }
+        self.send("lighting", payload);
         self.bump();
     }
 
@@ -502,8 +510,8 @@ impl AppState {
                     if !self.editing_rule && !self.macro_dirty {
                         self.settings = s.settings.clone();
                     }
-                    let live_mode = s.settings["lighting"]["mode"].as_str().unwrap_or("onboard");
-                    if !was_connected && live_mode != "onboard" {
+                    let live_on = s.settings["live"]["on"].as_bool().unwrap_or(false);
+                    if !was_connected && live_on {
                         self.light_mode = 1;
                     }
                     self.snap = s;

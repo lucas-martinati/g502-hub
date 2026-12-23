@@ -273,12 +273,18 @@ impl SensitivityPage {
         let rate_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         rate_box.add_css_class("linked");
         rate_box.set_homogeneous(true);
+        let mut first_rate: Option<gtk4::ToggleButton> = None;
         for &(ms, label) in &[(8u8, "125 Hz"), (4, "250 Hz"), (2, "500 Hz"), (1, "1000 Hz")] {
             let b = gtk4::ToggleButton::with_label(label);
+            if let Some(ref g) = first_rate {
+                b.set_group(Some(g));
+            } else {
+                first_rate = Some(b.clone());
+            }
             b.set_active(rate_ms == ms);
             let s = state.clone();
             let cb = on_change.clone();
-            b.connect_clicked(move |tb| {
+            b.connect_toggled(move |tb| {
                 if tb.is_active() {
                     let mut st = s.borrow_mut();
                     if let Some(p) = st.draft.as_mut()

@@ -932,7 +932,11 @@ impl MouseStage {
                 {
                     let mut st = state.borrow_mut();
                     st.light_zone = z;
-                    st.light_mode = 0;
+                    st.same_zones = false;
+                    if st.light_mode != 0 {
+                        st.light_mode = 0;
+                        st.set_live_lighting(false, None);
+                    }
                     st.bump();
                     drop(st);
                     canvas_c.queue_draw();
