@@ -1,10 +1,17 @@
-# G502 Hub — independent native implementation
+<p align="center">
+  <img src="assets/io.github.lucas_martinati.G502Hub.svg" alt="G502 Hub logo" width="112" height="112" />
+</p>
 
-A native Rust daemon **and** native egui/eframe settings application for the wired
-Logitech G502 HERO (`046d:c08b`). Derived from
-[Ahmedxsaad/g502-hub](https://github.com/Ahmedxsaad/g502-hub), GPL-3.0-or-later.
-This fork is developed independently for personal use. It is not an upstream rewrite proposal.
-The Python implementation remains in Git history and the preserved Python branches.
+<h1 align="center">G502 Hub</h1>
+
+<p align="center">
+  Native Rust daemon &amp; GTK4 / libadwaita studio for the wired <strong>Logitech G502 HERO</strong> (<code>046d:c08b</code>) on Linux.
+</p>
+
+Derived from [Ahmedxsaad/g502-hub](https://github.com/Ahmedxsaad/g502-hub) (GPL-3.0-or-later).  
+This fork is developed independently as a 100% native Rust implementation (no Python or Qt runtime). The original Python implementation remains preserved in Git history.
+
+---
 
 ## Install & updates
 
@@ -14,102 +21,72 @@ Install the latest precompiled release (no root or Rust toolchain required):
 curl -fsSL https://raw.githubusercontent.com/lucas-martinati/g502-hub/rust-main/install.sh | sh
 ```
 
-Installed copies check GitHub Releases automatically in the background (with SHA-256 verification and live service handoff, configurable under **Settings → Updates**). You can also check or update manually from the UI or terminal (`g502-hub --check-update`, `g502-hub --update`).
-
-## Build and test from source
+Installed copies automatically check GitHub Releases in the background (with SHA-256 verification and live service handoff, configurable under **Preferences → General → Updates**). You can also check or update manually from the UI or terminal:
 
 ```sh
-cargo test --release
-cargo build --release
-# Optional per-user installation (no root): ./install.sh
-# Launch the native UI (stop the Python application first if it is running):
+g502-hub --check-update
+g502-hub --update
+```
+
+## Features
+
+- **Native GTK4 + libadwaita + PangoCairo UI**: G HUB-inspired dark interface with interactive contour-fitted G502 HERO diagram, live LED zone preview, and drag-and-drop binding & macro assignment.
+- **Buttons & G-Shift**: Primary and G-Shift layers for all 11 G502 inputs (mouse actions, scroll/tilt, DPI/profile commands, keyboard shortcut recorder, media controls, macros).
+- **Sensitivity (DPI) & Polling Rate**: Interactive diamond DPI track, up to 5 customizable stages, Default & Sniper (DPI Shift) markers, and USB polling rate (125–1000 Hz).
+- **Lightsync RGB (Onboard & Live)**:
+  - *Onboard memory*: Off, Solid, Breathing, Cycle, per-zone (DPI lights & G logo) or synchronized, with HSV color picker & hex presets.
+  - *Real-time effects (`g502-hubd`)*: Color Wave, DPI Colors, Screen Sampler (PipeWire / X11), and Audio Visualizer (Pulse / Spectrum / Rainbow).
+- **Macro Studio**: Visual step timeline with live keystroke recording, editable keys/modifiers, text & emojis (AZERTY/XKB-aware via `libxkbcommon`), delays (including uniform standard delays), mouse clicks/scroll/move, media controls, Once / Held / Toggle playback over Linux `uinput`, and optional onboard flash storage (with 252-byte parity validation).
+- **Onboard Profiles & Backups**: Manage all 5 onboard slots (rename, activate, G9 cycle toggle, copy, factory reset, `.json` import/export) plus full onboard memory snapshots & automatic session backups before flash writes.
+- **Games & Apps Automation**: Automatic profile & lighting rules triggered by Steam games, active window class/title (X11 & KWin/Wayland), or MPRIS media players, plus CS2 / Dota 2 Game State Integration (GSI) and Logitech LED SDK Bridge for Steam Proton / Wine prefixes.
+- **Safe HID++ Flash Engine**: Direct `hidraw` HID++ 2.0 transport with CRC verification, restricted writes, whole-sector busy retry, and read-back verification.
+- **Internationalization (i18n)**: Automatic system language detection (`Auto`, French, English) selectable in **Preferences → General**, backed by centralized JSON catalogs in [`locales/`](locales/).
+
+## Build & test from source
+
+### System dependencies (Debian / Ubuntu)
+
+```sh
+sudo apt install libgtk-4-dev libadwaita-1-dev libpango1.0-dev libcairo2-dev \
+  libxkbcommon-dev libx11-dev libwayland-dev
+```
+
+### Build, test, and install
+
+```sh
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --locked --release
+cargo build --locked --release
+
+# Per-user installation (binaries, desktop launcher, SVG icon, systemd/autostart):
+./install.sh
+
+# Or run directly:
 ./target/release/g502-hub
 ```
 
-The daemon is `g502-hubd`. Build it without GUI dependencies with
-`cargo build --release --no-default-features --bin g502-hubd`.
-Use `g502-hubd --status` or `--stop` for diagnostics and shutdown.
-The integrated header contains the window controls. Drag the header to move the
-window; double-click it to maximize/restore, or use F11 for fullscreen. Resizing
-works from the edges. Closing waits for a pending profile save.
+To build only the headless background daemon without GTK4/libadwaita dependencies:
 
-Closing the graphical window leaves only the daemon. Reopen the test launcher
-to edit settings. Stop Rust before reopening the original Python application.
+```sh
+cargo build --locked --release --no-default-features --bin g502-hubd
+```
 
-The first launch copies existing `g502-hub/settings.json` into a separate
-`g502-hub-rust/settings.json` under the XDG config directory. It does not update
-Python's configuration. Both applications configure the same physical onboard
-memory: profile edits saved to the mouse are therefore shared between them.
-The UI automatically saves profile edits after a short debounce and control release.
+Useful daemon commands: `g502-hubd --status`, `g502-hubd --stop`.
 
-## Implemented
+Closing the graphical window leaves `g502-hubd` running in the background for live effects, macros, and game/app rules. Profile edits are written automatically to the mouse after a short debounce.
 
-- Direct HID++ transport over hidraw, feature discovery, identity and firmware.
-- Profile-format-2 codecs preserving unknown bytes, CRC verification, restricted
-  writes, whole-sector busy retry and read-back verification. Automatic complete
-  backup before the first write in each session.
-- DPI levels, defaults, DPI Shift, report intervals, primary and
-  G-Shift button layers, keyboard shortcuts and media bindings.
-- Both LED zones: off, static, cycle, breathing; separate live effects including
-  wave, DPI colors, audio spectrum/pulse/rainbow and screen sampling.
-- Profile names, switching, cycle inclusion, reset, copy, compatible .g502profile
-  import/export, complete backup and restore.
-- Macro editor and keyboard recording, delays, text, key/button press/release,
-  movement, scroll and media; once/held/toggle playback over Linux uinput.
-  AZERTY text via native libxkbcommon; optional onboard macro storage.
-- Steam process detection, X11/KWin active windows, MPRIS media rules, profile
-  switching/restoration, cover-art colors, CS2/Dota 2 GSI and LIGHTSYNC UDP input.
-- GSI config installation and Wine/Proton registry management with backups and
-  running-prefix checks. Existing upstream SDK bridge DLLs are wire-compatible.
-- Per-user Unix JSON IPC, single-instance service, independent GUI lifecycle,
-  optional login startup, and KDE / freedesktop DPI/profile OSD.
+## Adding a translation
 
-## Native boundaries and dependencies
+All UI strings live in [`locales/en.json`](locales/en.json) and [`locales/fr.json`](locales/fr.json). To add a language:
 
-No Python interpreter or Qt is used by the Rust daemon or GUI. The program links
-libxkbcommon for keyboard layout and uses Linux hidraw/uinput. Audio monitoring
-uses the system `parec` capture utility; screen capture uses system GStreamer
-(`gst-launch-1.0`, ximagesrc or PipeWire plus the desktop portal). This is system
-multimedia infrastructure rather than a Python fallback. The small KWin adapter
-remains JavaScript because that is KWin's scripting interface. SDK bridge DLLs
-are optional existing upstream Windows binaries, not part of this Rust rewrite.
+1. Copy `locales/en.json` to `locales/<code>.json` and translate the values.
+2. Add the new variant to `Lang` and `LangPref` and register it in `catalog()` inside [`src/bin/gui/i18n.rs`](src/bin/gui/i18n.rs).
+3. Run `cargo test --locked` — the `locale_catalogs_have_identical_keys` test automatically verifies key parity across all locales.
 
-The native UI follows the original Qt layout, with matching mouse hit regions,
-LED previews, profile cards and editors. It is not verified pixel-for-pixel.
-GSI visual effects, cover-art palettes and audio analysis use the Python formulas,
-with numeric reference tests extracted from the original implementation. Wayland screen sharing still requires the desktop's permission;
-active-window rules on Wayland require KDE, as in the original implementation.
+## Runtime details & permissions
 
-## Experimental status
-
-Protocol/codec tests use the upstream public real-device dump. Destructive
-writes, errors and retries are exercised against a simulated HID transport.
-Native macro cancellation tests use an isolated virtual event sink. An opt-in
-`cargo test --locked --release --test text_device -- --ignored --nocapture` check
-reads its own grabbed uinput device; it requires local input permissions. The complete feature set still needs
-hands-on validation on real games, portals and Wine prefixes; compilation and
-unit tests alone do not establish complete behavioral equivalence.
-
-Configuration and backups are separate, but onboard saves affect the physical
-mouse. A previous Python installation remains usable after stopping the Rust
-service. The login option controls the normal G502 Hub autostart entry. Installation
-preserves an existing enabled startup entry and updates it to the installed
-service. Previous desktop launchers are backed up in the data directory.
-
-File selection uses the optional system `zenity` utility, with a path-entry
-fallback. Linux development packages include libxkbcommon, X11 and Wayland.
-
-The Logitech photo is not included in this repository. The UI reads its existing
-XDG cache, downloads it on first use when absent, and offers a new-download button
-in Settings. Downloading uses the optional system `curl` utility; see NOTICE.md.
-
-The executables and application menu use `g502-hub` and `g502-hubd`.
-The legacy `g502-hub-rust` data/config/runtime directories are retained for
-compatibility with existing native installations and to avoid overwriting
-the earlier Python configuration.
-
-## Parity audit
-
-The functional gaps listed in the initial audit have been ported, including DPI track insertion, factory assignments, macro labels/storage validation, rule templates/recent context, photo/access/GSI settings and the About page. See [the parity audit](PARITY.md) for test evidence and remaining platform/rendering limitations.
-
-The launcher and login-startup entry use `io.github.lucas_martinati.G502Hub.desktop` to avoid replacing upstream Python entries. Installation does not stop or take over another application. Enable login startup in Settings.
+- **Hardware access (`udev` / `uinput`)**: Writing to the mouse and playing software macros without root requires installing `udev/70-g502-hub.rules` (available one-click under **Preferences → General → Hardware Permissions**).
+- **Audio & Screen capture**: Audio visualization uses system `parec` (PipeWire/PulseAudio); screen sampling uses GStreamer (`gst-launch-1.0` with PipeWire desktop portal or `ximagesrc`).
+- **Wayland window rules**: Active-window rules on Wayland use the KWin scripting bridge (KDE Plasma).
+- **Product photo**: The official Logitech G502 HERO photo is not bundled in the repository (see [`NOTICE.md`](NOTICE.md)); it is downloaded on demand to the local XDG cache via `curl` and can be refreshed in **Preferences**.
+- **Desktop integration**: Installs `g502-hub`, `g502-hubd`, `io.github.lucas_martinati.G502Hub.desktop`, and `io.github.lucas_martinati.G502Hub.svg` under `~/.local` without overwriting any upstream Python installation. Config is stored in `~/.config/g502-hub-rust/settings.json`.
