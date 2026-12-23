@@ -1,7 +1,7 @@
-//! Onglet Assignations des boutons (clic direct + glisser-déposer natif GTK4 sur la souris).
+//! Onglet Assignations des boutons (clic direct + glisser-déposer natif GTK4, bilingue FR / EN).
 use crate::{
     state::{
-        BUTTON_NAMES_FR, BUTTON_SHORT_TAGS, SharedState, fr_assignment_label, new_macro,
+        BUTTON_SHORT_TAGS, SharedState, assignment_label, button_name, new_macro, shortcut_label, t,
     },
     widgets::{clear_box, confirm_alert, keycap_label},
 };
@@ -12,55 +12,59 @@ use libadwaita::prelude::*;
 use serde_json::json;
 use std::{cell::RefCell, rc::Rc};
 
-const COMMAND_GROUPS: &[(&str, &[(&str, &str)])] = &[
+const COMMAND_GROUPS: &[(&str, &str, &[(&str, &str, &str)])] = &[
     (
         "Souris",
+        "Mouse",
         &[
-            ("left", "Clic gauche"),
-            ("right", "Clic droit"),
-            ("middle", "Clic molette"),
-            ("back", "Précédent"),
-            ("forward", "Suivant"),
+            ("left", "Clic gauche", "Left Click"),
+            ("right", "Clic droit", "Right Click"),
+            ("middle", "Clic molette", "Middle Click"),
+            ("back", "Précédent", "Back"),
+            ("forward", "Suivant", "Forward"),
         ],
     ),
     (
         "Défilement",
+        "Scroll",
         &[
-            ("tilt-left", "Défilement gauche"),
-            ("tilt-right", "Défilement droite"),
-            ("scroll-up", "Molette haut"),
-            ("scroll-down", "Molette bas"),
+            ("tilt-left", "Défilement gauche", "Scroll Left"),
+            ("tilt-right", "Défilement droite", "Scroll Right"),
+            ("scroll-up", "Molette haut", "Scroll Up"),
+            ("scroll-down", "Molette bas", "Scroll Down"),
         ],
     ),
     (
         "DPI & Sensibilité",
+        "DPI & Sensitivity",
         &[
-            ("dpi-up", "DPI +"),
-            ("dpi-down", "DPI −"),
-            ("dpi-cycle", "Cycle DPI"),
-            ("dpi-default", "DPI par défaut"),
-            ("dpi-shift", "DPI Shift (sniper)"),
+            ("dpi-up", "DPI +", "DPI Up"),
+            ("dpi-down", "DPI −", "DPI Down"),
+            ("dpi-cycle", "Cycle DPI", "DPI Cycle"),
+            ("dpi-default", "DPI par défaut", "Default DPI"),
+            ("dpi-shift", "DPI Shift (sniper)", "DPI Shift (Sniper)"),
         ],
     ),
     (
         "Profils & Couches",
+        "Profiles & Layers",
         &[
-            ("profile-next", "Profil suivant"),
-            ("profile-prev", "Profil précédent"),
-            ("profile-cycle", "Cycle profils"),
-            ("gshift", "G-Shift (maintenir)"),
+            ("profile-next", "Profil suivant", "Next Profile"),
+            ("profile-prev", "Profil précédent", "Previous Profile"),
+            ("profile-cycle", "Cycle profils", "Cycle Profiles"),
+            ("gshift", "G-Shift (maintenir)", "G-Shift (Hold)"),
         ],
     ),
 ];
 
-const MEDIA_FR: &[(&str, &str)] = &[
-    ("media:play", "Lecture / Pause"),
-    ("media:next", "Piste suivante"),
-    ("media:prev", "Piste précédente"),
-    ("media:stop", "Arrêt"),
-    ("media:vol-up", "Volume +"),
-    ("media:vol-down", "Volume −"),
-    ("media:mute", "Muet"),
+const MEDIA_ITEMS: &[(&str, &str, &str)] = &[
+    ("media:play", "Lecture / Pause", "Play / Pause"),
+    ("media:next", "Piste suivante", "Next Track"),
+    ("media:prev", "Piste précédente", "Previous Track"),
+    ("media:stop", "Arrêt", "Stop"),
+    ("media:vol-up", "Volume +", "Volume Up"),
+    ("media:vol-down", "Volume −", "Volume Down"),
+    ("media:mute", "Muet", "Mute"),
 ];
 
 pub fn assign_binding_to(
@@ -70,9 +74,9 @@ pub fn assign_binding_to(
     value: String,
     on_change: &Rc<dyn Fn()>,
 ) {
-    let is_primary_left = {
+    let (is_primary_left, lang) = {
         let st = state.borrow();
-        st.layer == 0
+        let left_warn = st.layer == 0
             && btn_idx == 0
             && value != "left"
             && st.bindings[0]
@@ -80,7 +84,8 @@ pub fn assign_binding_to(
                 .enumerate()
                 .filter(|&(i, b)| i != btn_idx && b == "left")
                 .count()
-                == 0
+                == 0;
+        (left_warn, st.lang)
     };
 
     if is_primary_left {
@@ -89,9 +94,13 @@ pub fn assign_binding_to(
         let val = value.clone();
         confirm_alert(
             parent,
-            "Réassigner le clic gauche ?",
-            "Aucun autre bouton n'est assigné au clic gauche sur ce profil.",
-            "Réassigner",
+            t(lang, "Réassigner le clic gauche ?", "Reassign Left Click?"),
+            t(
+                lang,
+                "Aucun autre bouton n'est assigné au clic gauche sur ce profil.",
+                "No other button is assigned to Left Click on this profile.",
+            ),
+            t(lang, "Réassigner", "Reassign"),
             true,
             move || {
                 commit_assign(&s, btn_idx, val.clone());
@@ -110,6 +119,7 @@ fn commit_assign(state: &SharedState, btn_idx: usize, value: String) {
     st.selected_button = btn_idx;
     let layer = st.layer;
     let slot = st.slot;
+    let lang = st.lang;
 
     if let Some(macro_id) = value.strip_prefix("macro:") {
         st.send(
@@ -121,12 +131,14 @@ fn commit_assign(state: &SharedState, btn_idx: usize, value: String) {
                 "macro_id": macro_id,
             }),
         );
-        st.notify("success", "Macro assignée au bouton");
+        st.notify(
+            "success",
+            t(lang, "Macro assignée au bouton", "Macro assigned to button"),
+        );
         st.bump();
         return;
     }
 
-    // Détache toute macro éventuellement liée à ce bouton
     let had_macro = st
         .bindings
         .get(layer)
@@ -153,6 +165,7 @@ fn commit_assign(state: &SharedState, btn_idx: usize, value: String) {
 pub struct ButtonsPage {
     pub root: gtk4::Box,
     hero_box: gtk4::Box,
+    search: gtk4::SearchEntry,
     body: gtk4::Box,
     last_sig: Rc<RefCell<String>>,
 }
@@ -187,6 +200,7 @@ impl ButtonsPage {
         Self {
             root,
             hero_box,
+            search,
             body,
             last_sig: Rc::new(RefCell::new(String::new())),
         }
@@ -202,6 +216,7 @@ impl ButtonsPage {
         if st.bindings[st.layer].len() <= st.selected_button {
             return;
         }
+        let lang = st.lang;
         let layer = st.layer;
         let btn = st.selected_button;
         let cat = st.button_category;
@@ -209,7 +224,8 @@ impl ButtonsPage {
         let capturing = st.capture_binding;
         let current_raw = st.bindings[layer][btn].clone();
         let has_gshift = st.bindings[0].iter().any(|b| b == "gshift");
-        let friendly = fr_assignment_label(
+        let friendly = assignment_label(
+            lang,
             &st.settings,
             st.slot,
             layer,
@@ -222,7 +238,8 @@ impl ButtonsPage {
         let typing = st.typing.clone();
 
         let sig = format!(
-            "{layer}|{btn}|{cat}|{query}|{capturing}|{current_raw}|{friendly}|{has_gshift}|{:?}|{}",
+            "{:?}|{layer}|{btn}|{cat}|{query}|{capturing}|{current_raw}|{friendly}|{has_gshift}|{:?}|{}",
+            lang,
             macro_sel,
             macros.len()
         );
@@ -233,13 +250,21 @@ impl ButtonsPage {
         }
         *self.last_sig.borrow_mut() = sig;
 
+        self.search.set_placeholder_text(Some(t(
+            lang,
+            "Rechercher commande, touche, macro…",
+            "Search commands, keys, media, macros…",
+        )));
+
         // ── Carte Héros du bouton sélectionné ──
         clear_box(&self.hero_box);
 
         if layer == 1 && !has_gshift {
-            let warn = adw::Banner::new(
+            let warn = adw::Banner::new(t(
+                lang,
                 "Aucun bouton n'est assigné à G-Shift sur la couche Standard (G6 recommandé).",
-            );
+                "No button is assigned to G-Shift on the Primary layer yet (G6 works great).",
+            ));
             warn.set_revealed(true);
             self.hero_box.append(&warn);
         }
@@ -256,9 +281,9 @@ impl ButtonsPage {
         title_col.set_hexpand(true);
 
         let tag_lbl = gtk4::Label::new(Some(if layer == 1 {
-            "COUCHE G-SHIFT"
+            t(lang, "COUCHE G-SHIFT", "G-SHIFT LAYER")
         } else {
-            "BOUTON SÉLECTIONNÉ"
+            t(lang, "BOUTON SÉLECTIONNÉ", "SELECTED BUTTON")
         }));
         tag_lbl.set_xalign(0.0);
         tag_lbl.add_css_class("caption-upper");
@@ -266,7 +291,7 @@ impl ButtonsPage {
         let btn_title = format!(
             "{} · {}",
             BUTTON_SHORT_TAGS.get(btn).copied().unwrap_or(""),
-            BUTTON_NAMES_FR.get(btn).copied().unwrap_or("Bouton")
+            button_name(lang, btn)
         );
         let name_lbl = gtk4::Label::new(Some(&btn_title));
         name_lbl.set_xalign(0.0);
@@ -278,7 +303,7 @@ impl ButtonsPage {
         let reset_btn = gtk4::Button::from_icon_name("edit-undo-symbolic");
         reset_btn.add_css_class("flat");
         reset_btn.add_css_class("circular");
-        reset_btn.set_tooltip_text(Some("Rétablir par défaut"));
+        reset_btn.set_tooltip_text(Some(t(lang, "Rétablir par défaut", "Reset to default")));
         {
             let s = state.clone();
             let p = parent.clone();
@@ -304,9 +329,9 @@ impl ButtonsPage {
         disable_btn.add_css_class("flat");
         disable_btn.add_css_class("circular");
         disable_btn.set_tooltip_text(Some(if layer == 1 {
-            "Effacer l'assignation G-Shift"
+            t(lang, "Effacer l'assignation G-Shift", "Clear G-Shift binding")
         } else {
-            "Désactiver ce bouton"
+            t(lang, "Désactiver ce bouton", "Disable button")
         }));
         {
             let s = state.clone();
@@ -326,7 +351,7 @@ impl ButtonsPage {
         hero.append(&top_row);
 
         let cur_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 8);
-        let cur_lbl = gtk4::Label::new(Some("Action actuelle"));
+        let cur_lbl = gtk4::Label::new(Some(t(lang, "Action actuelle", "Current action")));
         cur_lbl.add_css_class("dim-label");
         cur_lbl.set_hexpand(true);
         cur_lbl.set_xalign(0.0);
@@ -334,9 +359,11 @@ impl ButtonsPage {
         cur_row.append(&keycap_label(&friendly));
         hero.append(&cur_row);
 
-        let hint = gtk4::Label::new(Some(
+        let hint = gtk4::Label::new(Some(t(
+            lang,
             "Cliquez une action ci-dessous ou glissez-la sur la souris.",
-        ));
+            "Click an action below or drag it directly onto the mouse.",
+        )));
         hint.set_xalign(0.0);
         hint.add_css_class("drag-hint");
         hero.append(&hint);
@@ -378,7 +405,6 @@ impl ButtonsPage {
                 }
                 row.set_child(Some(&h));
 
-                // Clic direct
                 let click = gtk4::GestureClick::new();
                 {
                     let s = state.clone();
@@ -392,7 +418,6 @@ impl ButtonsPage {
                 }
                 row.add_controller(click);
 
-                // Glisser-déposer natif GTK4 vers n'importe quel bouton de la souris
                 let drag = gtk4::DragSource::new();
                 drag.set_actions(gdk::DragAction::COPY);
                 {
@@ -412,9 +437,13 @@ impl ButtonsPage {
             list.set_selection_mode(gtk4::SelectionMode::None);
             let mut found = 0;
 
-            for &(_, items) in COMMAND_GROUPS {
-                for &(code, label) in items {
-                    if label.to_lowercase().contains(&query) || code.contains(&query) {
+            for &(_, _, items) in COMMAND_GROUPS {
+                for &(code, l_fr, l_en) in items {
+                    let label = t(lang, l_fr, l_en);
+                    if l_fr.to_lowercase().contains(&query)
+                        || l_en.to_lowercase().contains(&query)
+                        || code.contains(&query)
+                    {
                         list.append(&make_draggable_row(
                             label,
                             None,
@@ -425,8 +454,12 @@ impl ButtonsPage {
                     }
                 }
             }
-            for &(code, label) in MEDIA_FR {
-                if label.to_lowercase().contains(&query) || code.contains(&query) {
+            for &(code, l_fr, l_en) in MEDIA_ITEMS {
+                let label = t(lang, l_fr, l_en);
+                if l_fr.to_lowercase().contains(&query)
+                    || l_en.to_lowercase().contains(&query)
+                    || code.contains(&query)
+                {
                     list.append(&make_draggable_row(
                         label,
                         None,
@@ -436,10 +469,14 @@ impl ButtonsPage {
                     found += 1;
                 }
             }
-            for &(combo, label) in parity::SHORTCUTS {
+            for &(combo, en_label) in parity::SHORTCUTS {
                 let raw = parity::shortcut_binding(combo, &typing);
                 let disp = parity::friendly_binding(&raw, &typing);
-                if label.to_lowercase().contains(&query) || disp.to_lowercase().contains(&query) {
+                let label = shortcut_label(lang, en_label);
+                if label.to_lowercase().contains(&query)
+                    || en_label.to_lowercase().contains(&query)
+                    || disp.to_lowercase().contains(&query)
+                {
                     list.append(&make_draggable_row(
                         label,
                         Some(&disp),
@@ -464,7 +501,11 @@ impl ButtonsPage {
             }
 
             if found == 0 {
-                let empty = gtk4::Label::new(Some("Aucune action correspondante."));
+                let empty = gtk4::Label::new(Some(t(
+                    lang,
+                    "Aucune action correspondante.",
+                    "No matching actions.",
+                )));
                 empty.add_css_class("dim-label");
                 empty.set_margin_top(16);
                 self.body.append(&empty);
@@ -474,13 +515,21 @@ impl ButtonsPage {
             return;
         }
 
-        // Sélecteur de catégorie segmenté propre (linked + radio group)
+        // Sélecteur de catégorie segmenté (groupé en radio)
         let cat_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         cat_bar.add_css_class("linked");
         cat_bar.set_homogeneous(true);
         let mut first_cat: Option<gtk4::ToggleButton> = None;
-        for (i, label) in ["Commandes", "Touches", "Média", "Macros"].into_iter().enumerate() {
-            let b = gtk4::ToggleButton::with_label(label);
+        for (i, (l_fr, l_en)) in [
+            ("Commandes", "Commands"),
+            ("Touches", "Keys"),
+            ("Média", "Media"),
+            ("Macros", "Macros"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let b = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
             if let Some(ref g) = first_cat {
                 b.set_group(Some(g));
             } else {
@@ -504,15 +553,15 @@ impl ButtonsPage {
 
         match cat {
             0 => {
-                for &(group_name, items) in COMMAND_GROUPS {
+                for &(g_fr, g_en, items) in COMMAND_GROUPS {
                     let grp = adw::PreferencesGroup::new();
-                    grp.set_title(group_name);
+                    grp.set_title(t(lang, g_fr, g_en));
                     let list = gtk4::ListBox::new();
                     list.add_css_class("boxed-list");
                     list.set_selection_mode(gtk4::SelectionMode::None);
-                    for &(code, label) in items {
+                    for &(code, l_fr, l_en) in items {
                         list.append(&make_draggable_row(
-                            label,
+                            t(lang, l_fr, l_en),
                             None,
                             macro_sel.is_none() && current_raw == code,
                             code.to_string(),
@@ -523,11 +572,14 @@ impl ButtonsPage {
                 }
             }
             1 => {
-                // Capture clavier 1 clic
                 let cap_btn = gtk4::Button::with_label(if capturing {
-                    "Appuyez sur une touche ou un raccourci… (Échap annule)"
+                    t(
+                        lang,
+                        "Appuyez sur une touche ou un raccourci… (Échap annule)",
+                        "Press any key or shortcut… (Esc cancels)",
+                    )
                 } else {
-                    "Capturer une touche clavier…"
+                    t(lang, "Capturer une touche clavier…", "Record keyboard shortcut…")
                 });
                 cap_btn.add_css_class(if capturing {
                     "destructive-action"
@@ -548,15 +600,15 @@ impl ButtonsPage {
                 self.body.append(&cap_btn);
 
                 let grp = adw::PreferencesGroup::new();
-                grp.set_title("Raccourcis courants");
+                grp.set_title(t(lang, "Raccourcis courants", "Common shortcuts"));
                 let list = gtk4::ListBox::new();
                 list.add_css_class("boxed-list");
                 list.set_selection_mode(gtk4::SelectionMode::None);
-                for &(combo, label) in parity::SHORTCUTS {
+                for &(combo, en_label) in parity::SHORTCUTS {
                     let raw = parity::shortcut_binding(combo, &typing);
                     let disp = parity::friendly_binding(&raw, &typing);
                     list.append(&make_draggable_row(
-                        label,
+                        shortcut_label(lang, en_label),
                         Some(&disp),
                         macro_sel.is_none() && current_raw == raw,
                         raw,
@@ -567,13 +619,13 @@ impl ButtonsPage {
             }
             2 => {
                 let grp = adw::PreferencesGroup::new();
-                grp.set_title("Contrôles multimédia");
+                grp.set_title(t(lang, "Contrôles multimédia", "Media controls"));
                 let list = gtk4::ListBox::new();
                 list.add_css_class("boxed-list");
                 list.set_selection_mode(gtk4::SelectionMode::None);
-                for &(code, label) in MEDIA_FR {
+                for &(code, l_fr, l_en) in MEDIA_ITEMS {
                     list.append(&make_draggable_row(
-                        label,
+                        t(lang, l_fr, l_en),
                         None,
                         macro_sel.is_none() && current_raw == code,
                         code.to_string(),
@@ -583,7 +635,11 @@ impl ButtonsPage {
                 self.body.append(&grp);
             }
             _ => {
-                let new_b = gtk4::Button::with_label("Créer une nouvelle macro…");
+                let new_b = gtk4::Button::with_label(t(
+                    lang,
+                    "Créer une nouvelle macro…",
+                    "Create new macro…",
+                ));
                 new_b.add_css_class("pill");
                 {
                     let s = state.clone();
@@ -603,16 +659,18 @@ impl ButtonsPage {
                 self.body.append(&new_b);
 
                 if macros.is_empty() {
-                    let lbl = gtk4::Label::new(Some(
+                    let lbl = gtk4::Label::new(Some(t(
+                        lang,
                         "Aucune macro enregistrée. Créez-en une pour l'assigner ou la glisser sur la souris.",
-                    ));
+                        "No macros yet. Create one to assign or drag it onto the mouse.",
+                    )));
                     lbl.add_css_class("dim-label");
                     lbl.set_wrap(true);
                     lbl.set_margin_top(12);
                     self.body.append(&lbl);
                 } else {
                     let grp = adw::PreferencesGroup::new();
-                    grp.set_title("Vos macros");
+                    grp.set_title(t(lang, "Vos macros", "Your macros"));
                     let list = gtk4::ListBox::new();
                     list.add_css_class("boxed-list");
                     list.set_selection_mode(gtk4::SelectionMode::None);
@@ -620,7 +678,7 @@ impl ButtonsPage {
                         let id = m["id"].as_str().unwrap_or("");
                         let name = m["name"].as_str().unwrap_or("Macro");
                         let badge = if m["target"] == "mouse" {
-                            Some("Souris")
+                            Some(t(lang, "Souris", "Onboard"))
                         } else {
                             None
                         };

@@ -1,6 +1,6 @@
 //! Onglet Éclairage Lightsync RGB (Mémoire interne & Effets dynamiques temps réel).
 use crate::{
-    state::{SharedState, default_led, hex_to_rgb, rgb_to_hex},
+    state::{SharedState, default_led, hex_to_rgb, rgb_to_hex, t},
     widgets::{ColorPicker, clear_box, color_dot},
 };
 use g502_hub::effects;
@@ -56,6 +56,7 @@ impl LightingPage {
             return;
         };
         let slot = st.slot;
+        let lang = st.lang;
         let lmode = st.light_mode;
         let zone = st.light_zone.min(1);
         let same = st.same_zones;
@@ -83,8 +84,8 @@ impl LightingPage {
 
         // Signature structurelle : évite de détruire la roue chromatique ou les sliders en plein glisser
         let sig = format!(
-            "{slot}|{lmode}|{zone}|{same}|{}|{live_on}|{live_effect}|{audio_style}|{:?}",
-            led.effect, dpi_levels
+            "{slot}|{:?}|{lmode}|{zone}|{same}|{}|{live_on}|{live_effect}|{audio_style}|{:?}",
+            lang, led.effect, dpi_levels
         );
         drop(st);
 
@@ -99,7 +100,10 @@ impl LightingPage {
         mode_bar.add_css_class("linked");
         mode_bar.set_homogeneous(true);
         let mut first_mode_btn: Option<gtk4::ToggleButton> = None;
-        for (idx, title) in [(0usize, "Mémoire interne"), (1, "Effets dynamiques")] {
+        for (idx, title) in [
+            (0usize, t(lang, "Mémoire interne", "Onboard Memory")),
+            (1, t(lang, "Effets dynamiques", "Live Effects")),
+        ] {
             let b = gtk4::ToggleButton::with_label(title);
             if let Some(ref g) = first_mode_btn {
                 b.set_group(Some(g));

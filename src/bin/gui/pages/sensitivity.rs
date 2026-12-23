@@ -1,6 +1,6 @@
 //! Onglet Sensibilité (DPI) & Taux de rapport (libadwaita + piste losanges G HUB).
 use crate::{
-    state::SharedState,
+    state::{SharedState, t},
     widgets::{DpiTrack, clear_box},
 };
 use g502_hub::parity;
@@ -68,13 +68,17 @@ impl SensitivityPage {
         let Some(p) = st.draft.as_ref() else {
             return;
         };
+        let lang = st.lang;
         let range = st.dpi_range();
         let active = st.dpi_after_write.unwrap_or(st.snap.dpi_index);
         let dpis = p.dpi;
         let def_idx = p.default_dpi as usize;
         let shf_idx = p.shift_dpi as usize;
         let rate_ms = p.rate_ms;
-        let sig = format!("{:?}|{active}|{def_idx}|{shf_idx}|{rate_ms}|{:?}", dpis, range);
+        let sig = format!(
+            "{:?}|{:?}|{active}|{def_idx}|{shf_idx}|{rate_ms}|{:?}",
+            lang, dpis, range
+        );
         drop(st);
 
         if *self.last_sig.borrow() == sig {
@@ -92,13 +96,15 @@ impl SensitivityPage {
 
         // ── Liste des paliers actifs ──
         let stages_grp = adw::PreferencesGroup::new();
-        stages_grp.set_title("Niveaux de sensibilité");
-        stages_grp.set_description(Some(
+        stages_grp.set_title(t(lang, "Niveaux de sensibilité", "DPI Sensitivity Levels"));
+        stages_grp.set_description(Some(t(
+            lang,
             "Glissez un losange ci-dessus ou ajustez chaque palier avec précision.",
-        ));
+            "Drag a diamond above or fine-tune each DPI stage below.",
+        )));
 
         if enabled.len() < 5 {
-            let add_btn = gtk4::Button::with_label("+ Ajouter");
+            let add_btn = gtk4::Button::with_label(t(lang, "+ Ajouter", "+ Add"));
             add_btn.add_css_class("flat");
             let s = state.clone();
             let cb = on_change.clone();

@@ -18,6 +18,35 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Lang {
+    Fr,
+    En,
+}
+
+impl Lang {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::Fr => "fr",
+            Self::En => "en",
+        }
+    }
+    pub fn from_code(s: &str) -> Self {
+        if s.eq_ignore_ascii_case("en") {
+            Self::En
+        } else {
+            Self::Fr
+        }
+    }
+}
+
+pub fn t<'a>(lang: Lang, fr: &'a str, en: &'a str) -> &'a str {
+    match lang {
+        Lang::Fr => fr,
+        Lang::En => en,
+    }
+}
+
 pub const BUTTON_NAMES_FR: &[&str] = &[
     "Clic gauche",
     "Clic droit",
@@ -32,11 +61,98 @@ pub const BUTTON_NAMES_FR: &[&str] = &[
     "Inclinaison gauche",
 ];
 
+pub const BUTTON_NAMES_EN: &[&str] = &[
+    "Left Click",
+    "Right Click",
+    "Middle Click",
+    "Back (G4)",
+    "Forward (G5)",
+    "DPI Shift (G6)",
+    "DPI − (G7)",
+    "DPI + (G8)",
+    "Profile (G9)",
+    "Wheel Right",
+    "Wheel Left",
+];
+
+pub fn button_name(lang: Lang, idx: usize) -> &'static str {
+    match lang {
+        Lang::Fr => BUTTON_NAMES_FR.get(idx).copied().unwrap_or("Bouton"),
+        Lang::En => BUTTON_NAMES_EN.get(idx).copied().unwrap_or("Button"),
+    }
+}
+
 pub const BUTTON_SHORT_TAGS: &[&str] = &[
     "G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8", "G9", "›", "‹",
 ];
 
-pub fn fr_binding_label(raw: &str, typing: &HashMap<char, (u8, u16)>) -> String {
+pub fn shortcut_label(lang: Lang, en_label: &str) -> &str {
+    if lang == Lang::En {
+        return en_label;
+    }
+    match en_label {
+        "Copy" => "Copier",
+        "Paste" => "Coller",
+        "Cut" => "Couper",
+        "Undo" => "Annuler",
+        "Redo" => "Rétablir",
+        "Select all" => "Tout sélectionner",
+        "Save" => "Enregistrer",
+        "Find" => "Rechercher",
+        "New tab" => "Nouvel onglet",
+        "Close tab" => "Fermer l'onglet",
+        "Reopen tab" => "Rouvrir l'onglet",
+        "Next tab" => "Onglet suivant",
+        "Previous tab" => "Onglet précédent",
+        "Refresh" => "Actualiser",
+        "Switch window" => "Changer de fenêtre",
+        "Close window" => "Fermer la fenêtre",
+        "Minimize" => "Réduire",
+        "Screenshot" => "Capture d'écran",
+        "Lock screen" => "Verrouiller l'écran",
+        "Show desktop" => "Afficher le bureau",
+        "Enter" => "Entrée",
+        "Escape" => "Échap",
+        "Space" => "Espace",
+        "Backspace" => "Retour arrière",
+        "Delete" => "Supprimer",
+        _ => en_label,
+    }
+}
+
+pub fn binding_label(lang: Lang, raw: &str, typing: &HashMap<char, (u8, u16)>) -> String {
+    if lang == Lang::En {
+        return match raw {
+            "left" => "Left Click".into(),
+            "right" => "Right Click".into(),
+            "middle" => "Middle Click".into(),
+            "back" => "Back".into(),
+            "forward" => "Forward".into(),
+            "tilt-left" => "Scroll Left".into(),
+            "tilt-right" => "Scroll Right".into(),
+            "scroll-up" => "Scroll Up".into(),
+            "scroll-down" => "Scroll Down".into(),
+            "dpi-up" => "DPI Up".into(),
+            "dpi-down" => "DPI Down".into(),
+            "dpi-cycle" => "DPI Cycle".into(),
+            "dpi-default" => "Default DPI".into(),
+            "dpi-shift" => "DPI Shift".into(),
+            "profile-next" => "Next Profile".into(),
+            "profile-prev" => "Previous Profile".into(),
+            "profile-cycle" => "Cycle Profiles".into(),
+            "gshift" => "G-Shift".into(),
+            "disabled" => "Disabled".into(),
+            "unassigned" => "Unassigned".into(),
+            "media:play" => "Play / Pause".into(),
+            "media:next" => "Next Track".into(),
+            "media:prev" => "Previous Track".into(),
+            "media:stop" => "Stop".into(),
+            "media:vol-up" => "Volume Up".into(),
+            "media:vol-down" => "Volume Down".into(),
+            "media:mute" => "Mute".into(),
+            _ => parity::friendly_binding(raw, typing),
+        };
+    }
     match raw {
         "left" => "Clic gauche".into(),
         "right" => "Clic droit".into(),
@@ -69,7 +185,8 @@ pub fn fr_binding_label(raw: &str, typing: &HashMap<char, (u8, u16)>) -> String 
     }
 }
 
-pub fn fr_assignment_label(
+pub fn assignment_label(
+    lang: Lang,
     settings: &Value,
     slot: usize,
     layer: usize,
@@ -84,7 +201,7 @@ pub fn fr_assignment_label(
     {
         return format!("Macro · {}", m["name"].as_str().unwrap_or("Macro"));
     }
-    fr_binding_label(raw, typing)
+    binding_label(lang, raw, typing)
 }
 
 #[allow(dead_code)]
@@ -121,6 +238,7 @@ pub struct AppState {
     pub rx: Receiver<Reply>,
 
     pub tab: String,
+    pub lang: Lang,
     pub slot: usize,
     pub draft: Option<Profile>,
     pub bindings: [Vec<String>; 2],
@@ -201,6 +319,10 @@ impl AppState {
         });
 
         let settings = config::load().unwrap_or_else(|_| json!({}));
+        let lang = settings["ui_lang"]
+            .as_str()
+            .map(Lang::from_code)
+            .unwrap_or(Lang::Fr);
         let typing = input::typing_table(&input::layout()).unwrap_or_default();
         let tab = match initial_tab.as_str() {
             "buttons" | "sens" | "light" | "macros" | "profiles" | "rules" => initial_tab,
@@ -215,6 +337,7 @@ impl AppState {
             rep_tx,
             rx: rep_rx,
             tab,
+            lang,
             slot: 1,
             draft: None,
             bindings: [vec![], vec![]],
@@ -268,6 +391,15 @@ impl AppState {
         st.send("bridge_prefixes", json!({}));
         st.send("gsi_status", json!({}));
         Rc::new(RefCell::new(st))
+    }
+
+    pub fn set_lang(&mut self, lang: Lang) {
+        if self.lang == lang {
+            return;
+        }
+        self.lang = lang;
+        self.settings["ui_lang"] = json!(lang.code());
+        self.send_settings_throttled(true);
     }
 
     pub fn bump(&mut self) {

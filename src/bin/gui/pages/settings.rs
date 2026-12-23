@@ -26,6 +26,44 @@ pub fn present_preferences(
     let grp_app = adw::PreferencesGroup::new();
     grp_app.set_title("Application & Souris");
 
+    // ── Langue de l'interface (FR / EN) ──
+    let lang_row = adw::ActionRow::new();
+    lang_row.set_title("Langue / Language");
+    lang_row.set_subtitle("Choisir la langue de l'interface et des noms de boutons");
+    let lang_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
+    lang_box.add_css_class("linked");
+    lang_box.set_valign(gtk4::Align::Center);
+    let cur_lang = state.borrow().lang;
+    let fr_b = gtk4::ToggleButton::with_label("Français");
+    let en_b = gtk4::ToggleButton::with_label("English");
+    en_b.set_group(Some(&fr_b));
+    fr_b.set_active(cur_lang == crate::state::Lang::Fr);
+    en_b.set_active(cur_lang == crate::state::Lang::En);
+    {
+        let s = state.clone();
+        let cb = on_change.clone();
+        fr_b.connect_toggled(move |tb| {
+            if tb.is_active() {
+                s.borrow_mut().set_lang(crate::state::Lang::Fr);
+                cb();
+            }
+        });
+    }
+    {
+        let s = state.clone();
+        let cb = on_change.clone();
+        en_b.connect_toggled(move |tb| {
+            if tb.is_active() {
+                s.borrow_mut().set_lang(crate::state::Lang::En);
+                cb();
+            }
+        });
+    }
+    lang_box.append(&fr_b);
+    lang_box.append(&en_b);
+    lang_row.add_suffix(&lang_box);
+    grp_app.add(&lang_row);
+
     // Photo produit G502 HERO
     let photo_exists = desktop::photo_path().is_file();
     let photo_row = adw::ActionRow::new();

@@ -24,7 +24,7 @@ use pages::{
 };
 use serde_json::json;
 use state::{
-    AppState, gdk_key_combo, gdk_key_name, profile_display_name, profile_led_rgb,
+    AppState, Lang, gdk_key_combo, gdk_key_name, profile_display_name, profile_led_rgb, t,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -36,13 +36,13 @@ use widgets::{clear_box, color_dot};
 
 const CSS: &str = include_str!("gui/style.css");
 
-const TABS: &[(&str, &str, &str)] = &[
-    ("buttons", "Boutons", "input-mouse-symbolic"),
-    ("sens", "DPI", "preferences-other-symbolic"),
-    ("light", "Éclairage", "display-brightness-symbolic"),
-    ("macros", "Macros", "media-playback-start-symbolic"),
-    ("profiles", "Profils", "drive-harddisk-symbolic"),
-    ("rules", "Jeux & Apps", "applications-games-symbolic"),
+const TABS: &[(&str, &str, &str, &str)] = &[
+    ("buttons", "Boutons", "Buttons", "input-mouse-symbolic"),
+    ("sens", "DPI", "DPI", "preferences-other-symbolic"),
+    ("light", "Éclairage", "Lightsync", "display-brightness-symbolic"),
+    ("macros", "Macros", "Macros", "media-playback-start-symbolic"),
+    ("profiles", "Profils", "Profiles", "drive-harddisk-symbolic"),
+    ("rules", "Jeux & Apps", "Games & Apps", "applications-games-symbolic"),
 ];
 
 fn ensure_daemon() -> anyhow::Result<()> {
@@ -205,20 +205,48 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
 
     // Centre : AdwViewSwitcher (piloté par un ViewStack léger)
     let nav_stack = adw::ViewStack::new();
+    let mut nav_pages: Vec<(&'static str, &'static str, &'static str, adw::ViewStackPage)> =
+        Vec::new();
     let mut rules_nav_page: Option<adw::ViewStackPage> = None;
-    for &(key, label, icon) in TABS {
+    let init_lang = state.borrow().lang;
+    for &(key, label_fr, label_en, icon) in TABS {
         let placeholder = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
-        let page = nav_stack.add_titled_with_icon(&placeholder, Some(key), label, icon);
+        let page = nav_stack.add_titled_with_icon(
+            &placeholder,
+            Some(key),
+            t(init_lang, label_fr, label_en),
+            icon,
+        );
         if key == "rules" {
-            rules_nav_page = Some(page);
+            rules_nav_page = Some(page.clone());
         }
+        nav_pages.push((key, label_fr, label_en, page));
     }
     let switcher = adw::ViewSwitcher::new();
     switcher.set_policy(adw::ViewSwitcherPolicy::Wide);
     switcher.set_stack(Some(&nav_stack));
     header.set_title_widget(Some(&switcher));
 
-    // Droite : Badge DPI + Bouton MAJ + Paramètres + Menu
+    // Droite : Badge DPI + Langue FR/EN + Bouton MAJ + Paramètres + Menu
+    let lang_btn = gtk4::Button::with_label(match init_lang {
+        Lang::Fr => "FR",
+        Lang::En => "EN",
+    });
+    lang_btn.add_css_class("header-pill");
+    lang_btn.set_tooltip_text(Some("Basculer la langue : Français / English"));
+    {
+        let s = state.clone();
+        let tr = trigger_refresh.clone();
+        lang_btn.connect_clicked(move |_| {
+            let next = match s.borrow().lang {
+                Lang::Fr => Lang::En,
+                Lang::En => Lang::Fr,
+            };
+            s.borrow_mut().set_lang(next);
+            tr();
+        });
+    }
+
     let dpi_pill = gtk4::Button::with_label("— DPI");
     dpi_pill.add_css_class("dpi-badge");
     dpi_pill.set_tooltip_text(Some("Configurer les paliers DPI"));
@@ -318,6 +346,7 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
 
     header.pack_end(&menu_btn);
     header.pack_end(&prefs_btn);
+    header.pack_end(&lang_btn);
     header.pack_end(&update_pill);
     header.pack_end(&dpi_pill);
 
@@ -437,6 +466,8 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
     let do_refresh: Rc<dyn Fn()> = {
         let state = state.clone();
         let nav_stack = nav_stack.clone();
+        let nav_pages = nav_pages.clone();
+        let lang_btn = lang_btn.clone();
         let syncing_nav = syncing_nav.clone();
         let rules_nav_page = rules_nav_page.clone();
         let profile_btn = profile_btn.clone();
@@ -464,6 +495,7 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
         Rc::new(move || {
             let (
                 tab,
+                lang,
                 connected,
                 slot,
                 snap_slot,
@@ -483,6 +515,7 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
                 let toasts = std::mem::take(&mut st.pending_toasts);
                 (
                     st.tab.clone(),
+                    st.lang,
                     st.snap.connected,
                     st.slot,
                     st.snap.slot,
@@ -499,6 +532,18 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
                     toasts,
                 )
             };
+
+            // Mise à jour dynamique FR / EN de la barre d'onglets
+            lang_btn.set_label(match lang {
+                Lang::Fr => "FR",
+                Lang::En => "EN",
+            });
+            for &(_, l_fr, l_en, ref page) in &nav_pages {
+                let want = t(lang, l_fr, l_en);
+                if page.title().as_deref() != Some(want) {
+                    page.set_title(Some(want));
+                }
+            }
 
             // Toasts natifs libadwaita
             for t in toasts {

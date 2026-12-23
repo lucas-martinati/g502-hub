@@ -1,7 +1,7 @@
 //! Scène interactive G502 HERO (GTK4 + Cairo + PangoCairo + Drag & Drop natif).
 //! Préserve exactement les polygones photo-space d'origine des 11 boutons et des 2 zones LED.
 use crate::{
-    state::{BUTTON_SHORT_TAGS, SharedState, fr_assignment_label, hsv_to_rgb, rgb_to_hex},
+    state::{BUTTON_SHORT_TAGS, SharedState, assignment_label, hsv_to_rgb, rgb_to_hex, t},
     widgets::{clear_box, draw_pango, draw_pango_clamped, rounded_rect_path},
 };
 use g502_hub::desktop;
@@ -77,7 +77,7 @@ fn rounded_poly(x: f64, y: f64, w: f64, h: f64, r: f64) -> Vec<Pt> {
     pts
 }
 
-/// Les 11 boutons dans l'espace photo exact (618×1110), avec pastilles d'action éclatées.
+/// Les 11 boutons tracés exactement sur les coutures physiques de la photo G502 HERO (618×1110).
 pub fn buttons() -> Vec<MouseButton> {
     let lw = 248.0;
     let lh = 56.0;
@@ -99,98 +99,126 @@ pub fn buttons() -> Vec<MouseButton> {
         right_side: true,
     };
 
-    // Ordre de hit-test : petits boutons en premier, puis grands clics gauche/droit
+    // Ordre de hit-test : petits boutons / flèches molette en premier, puis grands clics G1/G2
     vec![
         MouseButton {
-            index: 10, // Inclinaison gauche
-            outline: circle(276., 322., 17.),
-            anchor: Pt::new(276., 322.),
-            callout: left(190.),
+            index: 10, // Inclinaison gauche (triangle ◀ imprimé sur la souris)
+            outline: poly(&[(265., 319.), (283., 304.), (283., 334.)]),
+            anchor: Pt::new(275., 319.),
+            callout: left(195.),
         },
         MouseButton {
-            index: 9, // Inclinaison droite
-            outline: circle(432., 322., 17.),
-            anchor: Pt::new(432., 322.),
+            index: 9, // Inclinaison droite (triangle ▶ imprimé sur la souris)
+            outline: poly(&[(443., 319.), (425., 304.), (425., 334.)]),
+            anchor: Pt::new(433., 319.),
             callout: right(430.),
         },
         MouseButton {
-            index: 2, // Clic molette
-            outline: rounded_poly(318., 236., 68., 166., 22.),
-            anchor: Pt::new(352., 318.),
+            index: 2, // G3 Molette
+            outline: rounded_poly(327., 240., 54., 154., 14.),
+            anchor: Pt::new(354., 317.),
             callout: right(295.),
         },
         MouseButton {
-            index: 8, // G9 Profil
-            outline: rounded_poly(336., 520., 54., 58., 8.),
-            anchor: Pt::new(363., 548.),
+            index: 8, // G9 Profil (trapèze exact)
+            outline: poly(&[(335., 515.), (387., 515.), (380., 578.), (342., 578.)]),
+            anchor: Pt::new(361., 546.),
             callout: right(565.),
         },
         MouseButton {
-            index: 7, // G8 DPI +
-            outline: poly(&[(108., 258.), (162., 246.), (165., 330.), (102., 338.)]),
-            anchor: Pt::new(134., 294.),
-            callout: left(300.),
+            index: 7, // G8 DPI + (contour exact du biseau supérieur gauche)
+            outline: poly(&[
+                (163., 165.),
+                (145., 194.),
+                (128., 238.),
+                (112., 282.),
+                (102., 316.),
+                (157., 330.),
+                (161., 250.),
+            ]),
+            anchor: Pt::new(136., 278.),
+            callout: left(305.),
         },
         MouseButton {
             index: 6, // G7 DPI -
-            outline: poly(&[(100., 342.), (165., 334.), (163., 402.), (94., 396.)]),
-            anchor: Pt::new(130., 370.),
-            callout: left(410.),
+            outline: poly(&[(87., 352.), (157., 335.), (154., 412.), (95., 405.)]),
+            anchor: Pt::new(128., 374.),
+            callout: left(415.),
         },
         MouseButton {
-            index: 5, // G6 DPI Shift
-            outline: poly(&[(82., 398.), (95., 392.), (101., 437.), (86., 444.)]),
-            anchor: Pt::new(91., 418.),
-            callout: left(520.),
+            index: 5, // G6 DPI Shift (sniper)
+            outline: poly(&[(85., 400.), (100., 394.), (104., 434.), (92., 442.), (84., 436.)]),
+            anchor: Pt::new(94., 418.),
+            callout: left(525.),
         },
         MouseButton {
-            index: 4, // G5 Suivant
+            index: 4, // G5 Suivant (bouton pouce avant)
             outline: poly(&[
-                (79., 446.),
-                (96., 436.),
-                (109., 600.),
-                (99., 613.),
-                (85., 603.),
+                (80., 452.),
+                (92., 440.),
+                (104., 440.),
+                (112., 520.),
+                (122., 608.),
+                (104., 610.),
+                (96., 598.),
+                (87., 525.),
             ]),
-            anchor: Pt::new(93., 525.),
-            callout: left(635.),
+            anchor: Pt::new(100., 525.),
+            callout: left(640.),
         },
         MouseButton {
-            index: 3, // G4 Précédent
+            index: 3, // G4 Précédent (bouton pouce arrière)
             outline: poly(&[
-                (100., 628.),
-                (114., 620.),
-                (140., 700.),
-                (151., 772.),
-                (141., 778.),
-                (124., 712.),
+                (103., 628.),
+                (117., 622.),
+                (122., 624.),
+                (137., 695.),
+                (149., 765.),
+                (138., 772.),
+                (125., 755.),
+                (111., 695.),
             ]),
-            anchor: Pt::new(124., 695.),
-            callout: left(750.),
+            anchor: Pt::new(125., 698.),
+            callout: left(755.),
         },
         MouseButton {
-            index: 0, // Clic gauche
+            index: 0, // G1 Clic gauche (suit exactement la courbe et la diagonale LED)
             outline: poly(&[
-                (168., 163.),
-                (298., 88.),
-                (300., 505.),
-                (232., 540.),
-                (166., 520.),
-                (160., 400.),
+                (301., 86.),
+                (252., 111.),
+                (205., 138.),
+                (169., 161.),
+                (164., 250.),
+                (160., 360.),
+                (158., 505.),
+                (174., 570.),
+                (188., 627.),
+                (250., 603.),
+                (308., 576.),
+                (302., 470.),
+                (297., 350.),
+                (297., 220.),
             ]),
             anchor: Pt::new(232., 210.),
             callout: left(85.),
         },
         MouseButton {
-            index: 1, // Clic droit
+            index: 1, // G2 Clic droit (suit exactement la pointe haute et le biseau droit)
             outline: poly(&[
-                (402., 88.),
-                (522., 150.),
-                (562., 250.),
-                (575., 400.),
-                (565., 515.),
-                (470., 560.),
-                (402., 505.),
+                (383., 62.),
+                (435., 90.),
+                (482., 118.),
+                (520., 146.),
+                (540., 210.),
+                (551., 290.),
+                (556., 390.),
+                (556., 495.),
+                (553., 592.),
+                (408., 535.),
+                (411., 425.),
+                (410., 320.),
+                (402., 200.),
+                (392., 115.),
             ]),
             anchor: Pt::new(482., 230.),
             callout: right(155.),
@@ -563,9 +591,11 @@ impl MouseStage {
                 // ── Mode Éclairage : Zones LED & pastilles ──
                 if st.tab == "light" {
                     let hz = hovered_zone.get();
+                    let z0_lbl = t(st.lang, "Voyants DPI", "DPI Lights");
+                    let z1_lbl = t(st.lang, "Logo G", "G Logo");
                     for (zone, label, ax, ay) in [
-                        (0usize, "Voyants DPI", 110.0, 586.0),
-                        (1usize, "Logo G", 308.0, 754.0),
+                        (0usize, z0_lbl, 110.0, 586.0),
+                        (1usize, z1_lbl, 308.0, 754.0),
                     ] {
                         let outline = led_outline(zone);
                         let active = st.light_zone == zone || st.same_zones;
@@ -688,8 +718,10 @@ impl MouseStage {
                             cr.set_line_width(1.4);
                             let _ = cr.stroke();
                         } else {
-                            cr.set_source_rgba(1.0, 1.0, 1.0, 0.10);
-                            cr.set_line_width(0.9);
+                            cr.set_source_rgba(ar, ag, ab, 0.045);
+                            let _ = cr.fill_preserve();
+                            cr.set_source_rgba(0.65, 0.82, 0.96, 0.28);
+                            cr.set_line_width(1.1);
                             let _ = cr.stroke();
                         }
                     }
@@ -791,13 +823,14 @@ impl MouseStage {
                             0.5,
                         );
 
-                        // Nom de l'action assignée en français (tronqué proprement par Pango)
+                        // Nom de l'action assignée (FR / EN)
                         let action_text = st
                             .bindings
                             .get(st.layer)
                             .and_then(|v| v.get(b.index))
                             .map(|raw| {
-                                fr_assignment_label(
+                                assignment_label(
+                                    st.lang,
                                     &st.settings,
                                     st.slot,
                                     st.layer,
@@ -807,7 +840,10 @@ impl MouseStage {
                                 )
                             })
                             .unwrap_or_else(|| "—".into());
-                        let is_muted = action_text == "Désactivé" || action_text == "Non assigné";
+                        let is_muted = matches!(
+                            action_text.as_str(),
+                            "Désactivé" | "Non assigné" | "Disabled" | "Unassigned"
+                        );
                         let avail_w = (bx + bw - (tag_x + tag_w + 14.0)).max(20.0);
                         draw_pango_clamped(
                             cr,
@@ -1022,6 +1058,7 @@ impl MouseStage {
         self.canvas.queue_draw();
         let st = state.borrow();
         let tab = st.tab.clone();
+        let lang = st.lang;
         let layer = st.layer;
         let active_dpi = st.dpi_after_write.unwrap_or(st.snap.dpi_index);
         let shift_dpi = st.draft.as_ref().map(|p| p.shift_dpi as usize).unwrap_or(0);
@@ -1037,7 +1074,7 @@ impl MouseStage {
                     .collect()
             })
             .unwrap_or_default();
-        let sig = format!("{tab}|{layer}|{active_dpi}|{shift_dpi}|{:?}", dpis);
+        let sig = format!("{tab}|{:?}|{layer}|{active_dpi}|{shift_dpi}|{:?}", lang, dpis);
         drop(st);
 
         if *self.hud_sig.borrow() == sig {
@@ -1049,7 +1086,8 @@ impl MouseStage {
         match tab.as_str() {
             "buttons" => {
                 self.hud_box.set_visible(true);
-                for (idx, label) in [(0usize, "Standard"), (1, "G-Shift")] {
+                let std_lbl = t(lang, "Standard", "Primary");
+                for (idx, label) in [(0usize, std_lbl), (1, "G-Shift")] {
                     let b = gtk4::Button::with_label(label);
                     b.add_css_class("flat");
                     b.add_css_class("hud-seg");
