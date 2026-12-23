@@ -1,6 +1,6 @@
-//! Onglet Éclairage Lightsync RGB (Mémoire interne & Effets dynamiques temps réel).
+//! Onglet Éclairage Lightsync RGB (Mémoire interne & Effets dynamiques, 100% bilingue FR / EN).
 use crate::{
-    state::{SharedState, default_led, hex_to_rgb, rgb_to_hex, t},
+    state::{Lang, SharedState, default_led, hex_to_rgb, rgb_to_hex, t},
     widgets::{ColorPicker, clear_box, color_dot},
 };
 use g502_hub::effects;
@@ -10,26 +10,50 @@ use libadwaita::prelude::*;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
-const LIVE_EFFECTS: &[(&str, &str, &str)] = &[
-    ("wave", "Vague RVB", "Dégradé arc-en-ciel fluide entre les deux zones"),
-    ("dpi", "Couleurs DPI", "Couleur dédiée pour chaque palier de sensibilité"),
-    ("screen", "Écran", "Échantillonnage en direct des couleurs de l'écran"),
-    ("audio", "Audio", "Réagit en direct au son et aux basses du système"),
+const LIVE_EFFECTS: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "wave",
+        "Vague RVB",
+        "Color Wave",
+        "Dégradé arc-en-ciel fluide entre les deux zones",
+        "Smooth rainbow gradient across both zones",
+    ),
+    (
+        "dpi",
+        "Couleurs DPI",
+        "DPI Colors",
+        "Couleur dédiée pour chaque palier de sensibilité",
+        "Dedicated color per sensitivity stage",
+    ),
+    (
+        "screen",
+        "Écran",
+        "Screen Sampler",
+        "Échantillonnage en direct des couleurs de l'écran",
+        "Samples live colors from your display",
+    ),
+    (
+        "audio",
+        "Audio",
+        "Audio Visualizer",
+        "Réagit en direct au son et aux basses du système",
+        "Reacts live to system audio and bass",
+    ),
 ];
 
-const SCREEN_AREAS: &[(&str, &str)] = &[
-    ("screen", "Tout l'écran"),
-    ("center", "Centre"),
-    ("top", "Haut"),
-    ("bottom", "Bas"),
-    ("left", "Gauche"),
-    ("right", "Droite"),
+const SCREEN_AREAS: &[(&str, &str, &str)] = &[
+    ("screen", "Tout l'écran", "Whole screen"),
+    ("center", "Centre", "Center"),
+    ("top", "Haut", "Top"),
+    ("bottom", "Bas", "Bottom"),
+    ("left", "Gauche", "Left"),
+    ("right", "Droite", "Right"),
 ];
 
-const AUDIO_STYLES: &[(&str, &str)] = &[
-    ("pulse", "Pulsation"),
-    ("spectrum", "Spectre"),
-    ("rainbow", "Arc-en-ciel"),
+const AUDIO_STYLES: &[(&str, &str, &str)] = &[
+    ("pulse", "Pulsation", "Pulse"),
+    ("spectrum", "Spectre", "Spectrum"),
+    ("rainbow", "Arc-en-ciel", "Rainbow"),
 ];
 
 pub struct LightingPage {
@@ -82,7 +106,6 @@ impl LightingPage {
             .unwrap_or("pulse")
             .to_string();
 
-        // Signature structurelle : évite de détruire la roue chromatique ou les sliders en plein glisser
         let sig = format!(
             "{slot}|{:?}|{lmode}|{zone}|{same}|{}|{live_on}|{live_effect}|{audio_style}|{:?}",
             lang, led.effect, dpi_levels
@@ -95,7 +118,6 @@ impl LightingPage {
         *self.last_sig.borrow_mut() = sig;
         clear_box(&self.root);
 
-        // Sélecteur Mémoire interne / Effets dynamiques (groupé en radio)
         let mode_bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         mode_bar.add_css_class("linked");
         mode_bar.set_homogeneous(true);
@@ -137,27 +159,35 @@ impl LightingPage {
         self.root.append(&mode_bar);
 
         if lmode == 0 {
-            self.build_onboard(state, zone, same, led, on_change);
+            self.build_onboard(state, lang, zone, same, led, on_change);
         } else {
-            self.build_live(state, &live_effect, &live_opts, &dpi_levels, on_change);
+            self.build_live(state, lang, &live_effect, &live_opts, &dpi_levels, on_change);
         }
     }
 
     fn build_onboard(
         &self,
         state: &SharedState,
+        lang: Lang,
         zone: usize,
         same: bool,
         led: g502_hub::model::Led,
         on_change: &Rc<dyn Fn()>,
     ) {
-        // Synchronisation & Zone
         let zone_grp = adw::PreferencesGroup::new();
-        zone_grp.set_title("Zones lumineuses");
+        zone_grp.set_title(t(lang, "Zones lumineuses", "Lighting Zones"));
 
         let sync_row = adw::SwitchRow::new();
-        sync_row.set_title("Synchroniser les deux zones");
-        sync_row.set_subtitle("Appliquer le même effet aux voyants DPI et au logo G");
+        sync_row.set_title(t(
+            lang,
+            "Synchroniser les deux zones",
+            "Sync both zones",
+        ));
+        sync_row.set_subtitle(t(
+            lang,
+            "Appliquer le même effet aux voyants DPI et au logo G",
+            "Apply the same effect to both DPI lights and G logo",
+        ));
         sync_row.set_active(same);
         {
             let s = state.clone();
@@ -193,7 +223,10 @@ impl LightingPage {
             zbox.set_homogeneous(true);
             zbox.set_margin_top(8);
             let mut first_z: Option<gtk4::ToggleButton> = None;
-            for (z, name) in [(0usize, "Voyants DPI"), (1, "Logo G")] {
+            for (z, name) in [
+                (0usize, t(lang, "Voyants DPI", "DPI Lights")),
+                (1, t(lang, "Logo G", "G Logo")),
+            ] {
                 let b = gtk4::ToggleButton::with_label(name);
                 if let Some(ref g) = first_z {
                     b.set_group(Some(g));
@@ -215,20 +248,23 @@ impl LightingPage {
         }
         self.root.append(&zone_grp);
 
-        // Effet interne (groupé en radio)
         let eff_grp = adw::PreferencesGroup::new();
-        eff_grp.set_title("Effet enregistré dans la souris");
+        eff_grp.set_title(t(
+            lang,
+            "Effet enregistré dans la souris",
+            "Onboard Effect",
+        ));
         let ebox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         ebox.add_css_class("linked");
         ebox.set_homogeneous(true);
         let mut first_eff: Option<gtk4::ToggleButton> = None;
-        for &(code, label) in &[
-            (0u8, "Éteint"),
-            (1, "Fixe"),
-            (10, "Respiration"),
-            (3, "Cycle"),
+        for &(code, l_fr, l_en) in &[
+            (0u8, "Éteint", "Off"),
+            (1, "Fixe", "Solid"),
+            (10, "Respiration", "Breathing"),
+            (3, "Cycle", "Cycle"),
         ] {
-            let b = gtk4::ToggleButton::with_label(label);
+            let b = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
             if let Some(ref g) = first_eff {
                 b.set_group(Some(g));
             } else {
@@ -258,8 +294,8 @@ impl LightingPage {
                 let previews: Vec<(usize, g502_hub::model::Led)> =
                     if let Some(p) = st.draft.as_mut() {
                         let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                        for &t in &targets {
-                            if let Some(l) = p.leds.get_mut(t) {
+                        for &t_z in &targets {
+                            if let Some(l) = p.leds.get_mut(t_z) {
                                 l.effect = code;
                                 if matches!(code, 1 | 10) && l.color == [0, 0, 0] {
                                     l.color = [0, 184, 252];
@@ -274,14 +310,14 @@ impl LightingPage {
                         }
                         targets
                             .iter()
-                            .filter_map(|&t| p.leds.get(t).cloned().map(|l| (t, l)))
+                            .filter_map(|&t_z| p.leds.get(t_z).cloned().map(|l| (t_z, l)))
                             .collect()
                     } else {
                         vec![]
                     };
                 if !previews.is_empty() {
-                    for (t, preview) in previews {
-                        st.preview_led_throttled(t, preview, true);
+                    for (t_z, preview) in previews {
+                        st.preview_led_throttled(t_z, preview, true);
                     }
                     st.mark_dirty();
                 }
@@ -293,10 +329,9 @@ impl LightingPage {
         eff_grp.add(&ebox);
         self.root.append(&eff_grp);
 
-        // Couleur (pour Fixe et Respiration)
         if matches!(led.effect, 1 | 10) {
             let col_grp = adw::PreferencesGroup::new();
-            col_grp.set_title("Couleur");
+            col_grp.set_title(t(lang, "Couleur", "Color"));
             let s = state.clone();
             let cb = on_change.clone();
             let picker = ColorPicker::new(led.color, move |rgb| {
@@ -305,8 +340,8 @@ impl LightingPage {
                 let z = st.light_zone.min(1);
                 if let Some(p) = st.draft.as_mut() {
                     let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                    for &t in &targets {
-                        if let Some(l) = p.leds.get_mut(t) {
+                    for &t_z in &targets {
+                        if let Some(l) = p.leds.get_mut(t_z) {
                             l.color = rgb;
                         }
                     }
@@ -322,13 +357,12 @@ impl LightingPage {
             self.root.append(&col_grp);
         }
 
-        // Luminosité & Vitesse (pour Respiration et Cycle)
         if matches!(led.effect, 3 | 10) {
             let tune_grp = adw::PreferencesGroup::new();
-            tune_grp.set_title("Réglages de l'animation");
+            tune_grp.set_title(t(lang, "Réglages de l'animation", "Animation Settings"));
 
             let br_row = adw::ActionRow::new();
-            br_row.set_title("Luminosité");
+            br_row.set_title(t(lang, "Luminosité", "Brightness"));
             let br_scale = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 5.0, 100.0, 1.0);
             let cur_int = if led.intensity == 0 {
                 100
@@ -348,8 +382,8 @@ impl LightingPage {
                     let z = st.light_zone.min(1);
                     if let Some(p) = st.draft.as_mut() {
                         let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                        for t in targets {
-                            if let Some(l) = p.leds.get_mut(t) {
+                        for t_z in targets {
+                            if let Some(l) = p.leds.get_mut(t_z) {
                                 l.intensity = v;
                             }
                         }
@@ -363,8 +397,8 @@ impl LightingPage {
             tune_grp.add(&br_row);
 
             let sp_row = adw::ActionRow::new();
-            sp_row.set_title("Vitesse du cycle");
-            sp_row.set_subtitle("Durée en secondes");
+            sp_row.set_title(t(lang, "Vitesse du cycle", "Cycle Speed"));
+            sp_row.set_subtitle(t(lang, "Durée en secondes", "Duration in seconds"));
             let sp_scale =
                 gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 1.0, 20.0, 0.5);
             sp_scale.set_value((led.period_ms as f64 / 1000.0).clamp(1.0, 20.0));
@@ -380,8 +414,8 @@ impl LightingPage {
                     let z = st.light_zone.min(1);
                     if let Some(p) = st.draft.as_mut() {
                         let targets: Vec<usize> = if same_z { vec![0, 1] } else { vec![z] };
-                        for t in targets {
-                            if let Some(l) = p.leds.get_mut(t) {
+                        for t_z in targets {
+                            if let Some(l) = p.leds.get_mut(t_z) {
                                 l.period_ms = ms;
                             }
                         }
@@ -401,6 +435,7 @@ impl LightingPage {
     fn build_live(
         &self,
         state: &SharedState,
+        lang: Lang,
         live_effect: &str,
         live_opts: &Value,
         dpi_levels: &[u16],
@@ -409,32 +444,38 @@ impl LightingPage {
         let defaults = effects::defaults();
 
         let grp = adw::PreferencesGroup::new();
-        grp.set_title("Effets temps réel (service g502-hubd)");
-        grp.set_description(Some(
-            "Pilotés en direct sans écrire dans la mémoire flash. Pour les couleurs liées aux jeux/apps, utilisez l'onglet Jeux & Apps.",
+        grp.set_title(t(
+            lang,
+            "Effets temps réel (service g502-hubd)",
+            "Real-Time Effects (g502-hubd service)",
         ));
+        grp.set_description(Some(t(
+            lang,
+            "Pilotés en direct sans écrire dans la mémoire flash. Pour les couleurs liées aux jeux/apps, utilisez l'onglet Jeux & Apps.",
+            "Driven live without writing to flash memory. For per-game/app lighting, use the Games & Apps tab.",
+        )));
 
         let grid = gtk4::Grid::new();
         grid.set_column_spacing(8);
         grid.set_row_spacing(8);
         grid.set_column_homogeneous(true);
 
-        for (i, &(code, title, desc)) in LIVE_EFFECTS.iter().enumerate() {
+        for (i, &(code, t_fr, t_en, d_fr, d_en)) in LIVE_EFFECTS.iter().enumerate() {
             let btn = gtk4::Button::new();
             btn.add_css_class("mode-card");
             if live_effect == code {
                 btn.add_css_class("mode-card-active");
             }
             let b = gtk4::Box::new(gtk4::Orientation::Vertical, 3);
-            let t = gtk4::Label::new(Some(title));
-            t.set_xalign(0.0);
-            t.add_css_class("heading");
-            let d = gtk4::Label::new(Some(desc));
+            let title = gtk4::Label::new(Some(t(lang, t_fr, t_en)));
+            title.set_xalign(0.0);
+            title.add_css_class("heading");
+            let d = gtk4::Label::new(Some(t(lang, d_fr, d_en)));
             d.set_xalign(0.0);
             d.set_wrap(true);
             d.add_css_class("caption");
             d.add_css_class("dim-label");
-            b.append(&t);
+            b.append(&title);
             b.append(&d);
             btn.set_child(Some(&b));
 
@@ -484,15 +525,14 @@ impl LightingPage {
             st.send_settings_throttled(force);
         };
 
-        // ── Options spécifiques à chaque effet dynamique ──
         match live_effect {
             "wave" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title("Réglages Vague RVB");
+                g.set_title(t(lang, "Réglages Vague RVB", "Color Wave Settings"));
 
                 let period = opt_f64("wave", "period", 6.0);
                 let p_row = adw::ActionRow::new();
-                p_row.set_title("Durée du cycle (s)");
+                p_row.set_title(t(lang, "Durée du cycle (s)", "Cycle duration (s)"));
                 let p_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 1.0, 20.0, 0.5);
                 p_sc.set_value(period);
                 p_sc.set_size_request(150, -1);
@@ -509,7 +549,7 @@ impl LightingPage {
 
                 let br = opt_f64("wave", "brightness", 1.0);
                 let b_row = adw::ActionRow::new();
-                b_row.set_title("Luminosité");
+                b_row.set_title(t(lang, "Luminosité", "Brightness"));
                 let b_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.1, 1.0, 0.05);
                 b_sc.set_value(br);
                 b_sc.set_size_request(150, -1);
@@ -525,7 +565,7 @@ impl LightingPage {
                 g.add(&b_row);
 
                 let rev = adw::SwitchRow::new();
-                rev.set_title("Inverser le sens");
+                rev.set_title(t(lang, "Inverser le sens", "Reverse direction"));
                 rev.set_active(opt_bool("wave", "reverse", false));
                 {
                     let s = state.clone();
@@ -538,10 +578,12 @@ impl LightingPage {
             }
             "dpi" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title("Couleur par palier DPI");
-                g.set_description(Some(
+                g.set_title(t(lang, "Couleur par palier DPI", "Color per DPI Stage"));
+                g.set_description(Some(t(
+                    lang,
                     "Cliquez un palier pour choisir sa couleur associée.",
-                ));
+                    "Click a stage to customize its color.",
+                )));
                 let default_colors = ["#ff2a2a", "#ffd400", "#3ddc84", "#14b4ff", "#a040ff"];
                 let count = dpi_levels.len().clamp(1, 5);
                 for i in 0..count {
@@ -552,7 +594,11 @@ impl LightingPage {
                     let rgb = hex_to_rgb(hex).unwrap_or([0, 184, 252]);
 
                     let row = adw::ActionRow::new();
-                    row.set_title(&format!("Palier {} · {dpi_val} DPI", i + 1));
+                    row.set_title(&format!(
+                        "{} {} · {dpi_val} DPI",
+                        t(lang, "Palier", "Stage"),
+                        i + 1
+                    ));
                     row.add_prefix(&color_dot(rgb, 14));
 
                     let mb = gtk4::MenuButton::new();
@@ -594,12 +640,20 @@ impl LightingPage {
             }
             "screen" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title("Échantillonnage d'écran");
+                g.set_title(t(lang, "Échantillonnage d'écran", "Screen Sampler"));
 
                 let choose_row = adw::ActionRow::new();
-                choose_row.set_title("Source écran Wayland / PipeWire");
-                choose_row.set_subtitle("Choisir le moniteur ou la fenêtre à analyser");
-                let btn = gtk4::Button::with_label("Choisir…");
+                choose_row.set_title(t(
+                    lang,
+                    "Source écran Wayland / PipeWire",
+                    "Wayland / PipeWire Screen Source",
+                ));
+                choose_row.set_subtitle(t(
+                    lang,
+                    "Choisir le moniteur ou la fenêtre à analyser",
+                    "Select which monitor or window to sample",
+                ));
+                let btn = gtk4::Button::with_label(t(lang, "Choisir…", "Choose…"));
                 btn.add_css_class("suggested-action");
                 btn.set_valign(gtk4::Align::Center);
                 {
@@ -612,8 +666,12 @@ impl LightingPage {
                 g.add(&choose_row);
 
                 let vivid = adw::SwitchRow::new();
-                vivid.set_title("Couleurs vives");
-                vivid.set_subtitle("Met en valeur les teintes saturées de l'écran");
+                vivid.set_title(t(lang, "Couleurs vives", "Vivid colors"));
+                vivid.set_subtitle(t(
+                    lang,
+                    "Met en valeur les teintes saturées de l'écran",
+                    "Emphasizes saturated highlights on screen",
+                ));
                 vivid.set_active(opt_bool("screen", "vivid", true));
                 {
                     let s = state.clone();
@@ -623,24 +681,27 @@ impl LightingPage {
                 }
                 g.add(&vivid);
 
-                for &(key, label, def) in &[
-                    ("dpi_area", "Zone Voyants DPI", "screen"),
-                    ("logo_area", "Zone Logo G", "center"),
+                for &(key, l_fr, l_en, def) in &[
+                    ("dpi_area", "Zone Voyants DPI", "DPI Lights Area", "screen"),
+                    ("logo_area", "Zone Logo G", "G Logo Area", "center"),
                 ] {
                     let cur = opt_str("screen", key, def);
                     let row = adw::ActionRow::new();
-                    row.set_title(label);
-                    let labels: Vec<&str> = SCREEN_AREAS.iter().map(|&(_, l)| l).collect();
+                    row.set_title(t(lang, l_fr, l_en));
+                    let labels: Vec<&str> = SCREEN_AREAS
+                        .iter()
+                        .map(|&(_, fr, en)| t(lang, fr, en))
+                        .collect();
                     let dd = gtk4::DropDown::from_strings(&labels);
                     dd.set_valign(gtk4::Align::Center);
                     let pos = SCREEN_AREAS
                         .iter()
-                        .position(|&(k, _)| k == cur)
+                        .position(|&(k, _, _)| k == cur)
                         .unwrap_or(0) as u32;
                     dd.set_selected(pos);
                     let s = state.clone();
                     dd.connect_selected_notify(move |d| {
-                        if let Some(&(k, _)) = SCREEN_AREAS.get(d.selected() as usize) {
+                        if let Some(&(k, _, _)) = SCREEN_AREAS.get(d.selected() as usize) {
                             set_live_opt(&s, "screen", key, json!(k), true);
                         }
                     });
@@ -650,7 +711,7 @@ impl LightingPage {
 
                 let sm = opt_f64("screen", "smoothing", 0.6);
                 let sm_row = adw::ActionRow::new();
-                sm_row.set_title("Lissage des transitions");
+                sm_row.set_title(t(lang, "Lissage des transitions", "Transition smoothing"));
                 let sm_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.0, 0.95, 0.05);
                 sm_sc.set_value(sm);
                 sm_sc.set_size_request(145, -1);
@@ -669,15 +730,15 @@ impl LightingPage {
             }
             "audio" => {
                 let g = adw::PreferencesGroup::new();
-                g.set_title("Visualiseur audio");
+                g.set_title(t(lang, "Visualiseur audio", "Audio Visualizer"));
 
                 let style_cur = opt_str("audio", "style", "pulse");
                 let sbox = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
                 sbox.add_css_class("linked");
                 sbox.set_homogeneous(true);
                 let mut first_st: Option<gtk4::ToggleButton> = None;
-                for &(code, label) in AUDIO_STYLES {
-                    let b = gtk4::ToggleButton::with_label(label);
+                for &(code, l_fr, l_en) in AUDIO_STYLES {
+                    let b = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
                     if let Some(ref gr) = first_st {
                         b.set_group(Some(gr));
                     } else {
@@ -698,7 +759,7 @@ impl LightingPage {
 
                 let sens = opt_f64("audio", "sensitivity", 1.0);
                 let se_row = adw::ActionRow::new();
-                se_row.set_title("Sensibilité");
+                se_row.set_title(t(lang, "Sensibilité", "Sensitivity"));
                 let se_sc = gtk4::Scale::with_range(gtk4::Orientation::Horizontal, 0.3, 2.5, 0.1);
                 se_sc.set_value(sens);
                 se_sc.set_size_request(150, -1);
@@ -719,7 +780,7 @@ impl LightingPage {
                     let hex = opt_str("audio", "color", "#14b4ff");
                     let rgb = hex_to_rgb(&hex).unwrap_or([0, 184, 252]);
                     let col_grp = adw::PreferencesGroup::new();
-                    col_grp.set_title("Couleur de pulsation");
+                    col_grp.set_title(t(lang, "Couleur de pulsation", "Pulse Color"));
                     let s = state.clone();
                     let picker = ColorPicker::new(rgb, move |c| {
                         set_live_opt(&s, "audio", "color", json!(rgb_to_hex(c)), false);

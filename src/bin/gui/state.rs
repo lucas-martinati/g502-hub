@@ -24,18 +24,50 @@ pub enum Lang {
     En,
 }
 
-impl Lang {
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum LangPref {
+    Auto,
+    Fr,
+    En,
+}
+
+pub fn detect_system_lang() -> Lang {
+    for var in ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"] {
+        if let Ok(val) = std::env::var(var) {
+            let trimmed = val.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("c") || trimmed.eq_ignore_ascii_case("posix") {
+                continue;
+            }
+            let first = trimmed.split(':').next().unwrap_or(trimmed).to_lowercase();
+            if first.starts_with("fr") {
+                return Lang::Fr;
+            }
+            return Lang::En;
+        }
+    }
+    Lang::En
+}
+
+impl LangPref {
     pub fn code(self) -> &'static str {
         match self {
+            Self::Auto => "auto",
             Self::Fr => "fr",
             Self::En => "en",
         }
     }
     pub fn from_code(s: &str) -> Self {
-        if s.eq_ignore_ascii_case("en") {
-            Self::En
-        } else {
-            Self::Fr
+        match s.to_lowercase().as_str() {
+            "fr" => Self::Fr,
+            "en" => Self::En,
+            _ => Self::Auto,
+        }
+    }
+    pub fn resolve(self) -> Lang {
+        match self {
+            Self::Auto => detect_system_lang(),
+            Self::Fr => Lang::Fr,
+            Self::En => Lang::En,
         }
     }
 }
@@ -238,6 +270,7 @@ pub struct AppState {
     pub rx: Receiver<Reply>,
 
     pub tab: String,
+    pub lang_pref: LangPref,
     pub lang: Lang,
     pub slot: usize,
     pub draft: Option<Profile>,
@@ -319,10 +352,11 @@ impl AppState {
         });
 
         let settings = config::load().unwrap_or_else(|_| json!({}));
-        let lang = settings["ui_lang"]
+        let lang_pref = settings["ui_lang"]
             .as_str()
-            .map(Lang::from_code)
-            .unwrap_or(Lang::Fr);
+            .map(LangPref::from_code)
+            .unwrap_or(LangPref::Auto);
+        let lang = lang_pref.resolve();
         let typing = input::typing_table(&input::layout()).unwrap_or_default();
         let tab = match initial_tab.as_str() {
             "buttons" | "sens" | "light" | "macros" | "profiles" | "rules" => initial_tab,
@@ -337,6 +371,7 @@ impl AppState {
             rep_tx,
             rx: rep_rx,
             tab,
+            lang_pref,
             lang,
             slot: 1,
             draft: None,
@@ -377,7 +412,7 @@ impl AppState {
             update_error: None,
             update_progress: None,
             update_installing: false,
-            status_message: "Connexion au service…".into(),
+            status_message: t(lang, "Connexion au service…", "Connecting to service…").into(),
             status_failed: false,
             pending_toasts: vec![],
             last_settings_send: None,
@@ -393,12 +428,13 @@ impl AppState {
         Rc::new(RefCell::new(st))
     }
 
-    pub fn set_lang(&mut self, lang: Lang) {
-        if self.lang == lang {
+    pub fn set_lang_pref(&mut self, pref: LangPref) {
+        if self.lang_pref == pref {
             return;
         }
-        self.lang = lang;
-        self.settings["ui_lang"] = json!(lang.code());
+        self.lang_pref = pref;
+        self.lang = pref.resolve();
+        self.settings["ui_lang"] = json!(pref.code());
         self.send_settings_throttled(true);
     }
 
@@ -441,7 +477,7 @@ impl AppState {
         self.dirty_at = Some(Instant::now());
         self.write_failed = false;
         self.status_failed = false;
-        self.status_message = "Enregistrement…".into();
+        self.status_message = t(self.lang, "Enregistrement…", "Saving…").into();
         self.bump();
     }
 
@@ -469,7 +505,12 @@ impl AppState {
         self.pending_write = true;
         self.write_failed = false;
         self.status_failed = false;
-        self.status_message = "Enregistrement dans la souris…".into();
+        self.status_message = t(
+            self.lang,
+            "Enregistrement dans la souris…",
+            "Writing to mouse…",
+        )
+        .into();
 
         let mut args = json!({
             "slot": self.slot,
@@ -658,17 +699,21 @@ impl AppState {
                             }
                             if !self.dirty && !self.pending_write && !self.write_failed {
                                 self.status_failed = false;
-                                self.status_message = "Prêt".into();
+                                self.status_message = t(self.lang, "Prêt", "Ready").into();
                             }
                         } else {
-                            self.status_message = "Souris déconnectée".into();
+                            self.status_message =
+                                t(self.lang, "Souris déconnectée", "Mouse disconnected").into();
                         }
                         self.bump();
                     }
                     Err(e) => {
                         self.snap.connected = false;
                         self.status_failed = true;
-                        self.status_message = format!("Service indisponible : {e}");
+                        self.status_message = format!(
+                            "{}: {e}",
+                            t(self.lang, "Service indisponible", "Service unavailable")
+                        );
                         self.bump();
                     }
                 },
@@ -681,14 +726,19 @@ impl AppState {
                                     self.write_failed = false;
                                     self.status_failed = false;
                                     self.dpi_after_write = None;
-                                    self.status_message = "Enregistré".into();
+                                    self.status_message =
+                                        t(self.lang, "Enregistré", "Saved").into();
                                     self.send("snapshot", json!({}));
                                 }
                                 Err(e) => {
                                     self.write_failed = true;
                                     self.status_failed = true;
-                                    self.status_message = format!("Échec d'écriture : {e}");
-                                    self.notify("error", format!("Échec d'écriture : {e}"));
+                                    let msg = format!(
+                                        "{}: {e}",
+                                        t(self.lang, "Échec d'écriture", "Write failed")
+                                    );
+                                    self.status_message = msg.clone();
+                                    self.notify("error", msg);
                                 }
                             }
                         }
@@ -721,22 +771,53 @@ impl AppState {
                                             &info.latest_version,
                                             env!("CARGO_PKG_VERSION"),
                                         ) {
-                                            self.notify(
-                                                "info",
-                                                format!("Version {} disponible", info.latest_version),
-                                            );
+                                            let msg = match self.lang {
+                                                Lang::Fr => format!(
+                                                    "Version {} disponible",
+                                                    info.latest_version
+                                                ),
+                                                Lang::En => format!(
+                                                    "Version {} available",
+                                                    info.latest_version
+                                                ),
+                                            };
+                                            self.notify("info", msg);
                                             self.update_checked = Some(info);
                                         } else {
                                             self.update_checked = None;
-                                            self.notify("success", "G502 Hub est déjà à jour");
+                                            self.notify(
+                                                "success",
+                                                t(
+                                                    self.lang,
+                                                    "G502 Hub est déjà à jour",
+                                                    "G502 Hub is up to date",
+                                                ),
+                                            );
                                         }
                                     } else {
-                                        self.notify("success", "G502 Hub est déjà à jour");
+                                        self.notify(
+                                            "success",
+                                            t(
+                                                self.lang,
+                                                "G502 Hub est déjà à jour",
+                                                "G502 Hub is up to date",
+                                            ),
+                                        );
                                     }
                                 }
                                 Err(e) => {
                                     self.update_error = Some(e.clone());
-                                    self.notify("error", format!("Vérification échouée : {e}"));
+                                    self.notify(
+                                        "error",
+                                        format!(
+                                            "{}: {e}",
+                                            t(
+                                                self.lang,
+                                                "Vérification échouée",
+                                                "Update check failed"
+                                            )
+                                        ),
+                                    );
                                 }
                             }
                         }
@@ -753,14 +834,19 @@ impl AppState {
                         "backup" | "export_profile" => match result {
                             Ok(v) => {
                                 let p = v.as_str().unwrap_or("");
-                                self.notify("success", format!("Enregistré : {p}"));
+                                self.notify(
+                                    "success",
+                                    format!("{}: {p}", t(self.lang, "Enregistré", "Saved")),
+                                );
                             }
                             Err(e) => self.notify("error", e),
                         },
                         "bridge_install" | "bridge_remove" | "install_gsi" | "remove_gsi" => {
                             match result {
                                 Ok(v) => {
-                                    let msg = v.as_str().unwrap_or("Terminé");
+                                    let msg = v
+                                        .as_str()
+                                        .unwrap_or(t(self.lang, "Terminé", "Done"));
                                     self.notify("success", msg);
                                     self.send("bridge_prefixes", json!({}));
                                     self.send("gsi_status", json!({}));
@@ -781,7 +867,14 @@ impl AppState {
                     match res {
                         Ok(_) => {
                             self.photo_revision += 1;
-                            self.notify("success", "Photo de la G502 HERO téléchargée");
+                            self.notify(
+                                "success",
+                                t(
+                                    self.lang,
+                                    "Photo de la G502 HERO téléchargée",
+                                    "G502 HERO photo downloaded",
+                                ),
+                            );
                         }
                         Err(e) => self.notify("error", e),
                     }
@@ -854,10 +947,10 @@ pub fn make_id() -> String {
     format!("m{:x}", nanos & 0xffff_ffff_ffff)
 }
 
-pub fn new_macro() -> Value {
+pub fn new_macro_for(lang: Lang) -> Value {
     json!({
         "id": make_id(),
-        "name": "Nouvelle macro",
+        "name": t(lang, "Nouvelle macro", "New Macro"),
         "mode": "once",
         "target": "app",
         "repeat_ms": 50,
@@ -1013,12 +1106,12 @@ pub fn profile_led_rgb(p: &Profile) -> [u8; 3] {
         .unwrap_or([0, 184, 252])
 }
 
-pub fn profile_display_name(p: &Profile, slot: usize) -> String {
+pub fn profile_display_name(lang: Lang, p: &Profile, slot: usize) -> String {
     p.name
         .as_deref()
         .filter(|s| !s.trim().is_empty())
         .map(str::to_owned)
-        .unwrap_or_else(|| format!("Profil {slot}"))
+        .unwrap_or_else(|| format!("{} {slot}", t(lang, "Profil", "Profile")))
 }
 
 pub fn default_led(rgb: [u8; 3]) -> Led {

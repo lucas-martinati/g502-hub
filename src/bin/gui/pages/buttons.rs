@@ -1,7 +1,8 @@
 //! Onglet Assignations des boutons (clic direct + glisser-déposer natif GTK4, bilingue FR / EN).
 use crate::{
     state::{
-        BUTTON_SHORT_TAGS, SharedState, assignment_label, button_name, new_macro, shortcut_label, t,
+        BUTTON_SHORT_TAGS, SharedState, assignment_label, button_name, new_macro_for,
+        shortcut_label, t,
     },
     widgets::{clear_box, confirm_alert, keycap_label},
 };
@@ -97,6 +98,7 @@ pub fn assign_binding_to(
         let val = value.clone();
         confirm_alert(
             parent,
+            lang,
             t(lang, "Réassigner le clic gauche ?", "Reassign Left Click?"),
             t(
                 lang,
@@ -649,7 +651,7 @@ impl ButtonsPage {
                     let cb = on_change.clone();
                     new_b.connect_clicked(move |_| {
                         let mut st = s.borrow_mut();
-                        let m = new_macro();
+                        let m = new_macro_for(st.lang);
                         st.selected_macro_id = m["id"].as_str().map(str::to_owned);
                         st.macro_draft = Some(m);
                         st.macro_dirty = true;

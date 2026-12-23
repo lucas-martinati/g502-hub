@@ -24,7 +24,7 @@ use pages::{
 };
 use serde_json::json;
 use state::{
-    AppState, Lang, gdk_key_combo, gdk_key_name, profile_display_name, profile_led_rgb, t,
+    AppState, gdk_key_combo, gdk_key_name, profile_display_name, profile_led_rgb, t,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -35,6 +35,25 @@ use std::{
 use widgets::{clear_box, color_dot};
 
 const CSS: &str = include_str!("gui/style.css");
+const APP_ICON_SVG: &[u8] = include_bytes!("../../assets/io.github.lucas_martinati.G502Hub.svg");
+const APP_ID: &str = "io.github.lucas_martinati.G502Hub";
+
+fn ensure_app_icon(display: &gdk::Display) {
+    let data_home = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| config::home().join(".local/share"));
+    let icons_root = data_home.join("icons");
+    let svg_path = icons_root.join(format!("hicolor/scalable/apps/{APP_ID}.svg"));
+    if std::fs::read(&svg_path).ok().as_deref() != Some(APP_ICON_SVG)
+        && let Some(parent) = svg_path.parent()
+        && std::fs::create_dir_all(parent).is_ok()
+    {
+        let _ = std::fs::write(&svg_path, APP_ICON_SVG);
+    }
+    let theme = gtk4::IconTheme::for_display(display);
+    theme.add_search_path(&icons_root);
+    gtk4::Window::set_default_icon_name(APP_ID);
+}
 
 const TABS: &[(&str, &str, &str, &str)] = &[
     ("buttons", "Boutons", "Buttons", "input-mouse-symbolic"),
@@ -114,6 +133,7 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
     let provider = gtk4::CssProvider::new();
     provider.load_from_string(CSS);
     if let Some(display) = gdk::Display::default() {
+        ensure_app_icon(&display);
         gtk4::style_context_add_provider_for_display(
             &display,
             &provider,
@@ -228,29 +248,14 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
     switcher.set_stack(Some(&nav_stack));
     header.set_title_widget(Some(&switcher));
 
-    // Droite : Badge DPI + Langue FR/EN + Bouton MAJ + Paramètres + Menu
-    let lang_btn = gtk4::Button::with_label(match init_lang {
-        Lang::Fr => "FR",
-        Lang::En => "EN",
-    });
-    lang_btn.add_css_class("header-pill");
-    lang_btn.set_tooltip_text(Some("Basculer la langue : Français / English"));
-    {
-        let s = state.clone();
-        let tr = trigger_refresh.clone();
-        lang_btn.connect_clicked(move |_| {
-            let next = match s.borrow().lang {
-                Lang::Fr => Lang::En,
-                Lang::En => Lang::Fr,
-            };
-            s.borrow_mut().set_lang(next);
-            tr();
-        });
-    }
-
+    // Droite : Badge DPI + Bouton MAJ + Paramètres + Menu
     let dpi_pill = gtk4::Button::with_label("— DPI");
     dpi_pill.add_css_class("dpi-badge");
-    dpi_pill.set_tooltip_text(Some("Configurer les paliers DPI"));
+    dpi_pill.set_tooltip_text(Some(t(
+        init_lang,
+        "Configurer les paliers DPI",
+        "Configure DPI stages",
+    )));
     {
         let s = state.clone();
         let tr = trigger_refresh.clone();
@@ -300,7 +305,11 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
     menu_box.set_margin_start(6);
     menu_box.set_margin_end(6);
 
-    let m_ref = gtk4::Button::with_label("Actualiser la souris");
+    let m_ref = gtk4::Button::with_label(t(
+        init_lang,
+        "Actualiser la souris",
+        "Refresh mouse",
+    ));
     m_ref.add_css_class("flat");
     {
         let s = state.clone();
@@ -309,13 +318,21 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
         m_ref.connect_clicked(move |_| {
             p.popdown();
             let mut st = s.borrow_mut();
+            let lang = st.lang;
             st.send("refresh", json!({}));
-            st.notify("info", "Lecture de la G502 HERO relancée");
+            st.notify(
+                "info",
+                t(
+                    lang,
+                    "Lecture de la G502 HERO relancée",
+                    "Reloading G502 HERO state",
+                ),
+            );
             drop(st);
             tr();
         });
     }
-    let m_prefs = gtk4::Button::with_label("Paramètres…");
+    let m_prefs = gtk4::Button::with_label(t(init_lang, "Paramètres…", "Preferences…"));
     m_prefs.add_css_class("flat");
     {
         let s = state.clone();
@@ -328,14 +345,15 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
             settings::present_preferences(&s, &win, &tr, &rf);
         });
     }
-    let m_about = gtk4::Button::with_label("À propos de G502 Hub");
+    let m_about = gtk4::Button::with_label(t(init_lang, "À propos de G502 Hub", "About G502 Hub"));
     m_about.add_css_class("flat");
     {
+        let s = state.clone();
         let win = window.clone();
         let p = menu_pop.clone();
         m_about.connect_clicked(move |_| {
             p.popdown();
-            settings::present_about(&win);
+            settings::present_about(&win, s.borrow().lang);
         });
     }
     menu_box.append(&m_ref);
@@ -347,7 +365,6 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
 
     header.pack_end(&menu_btn);
     header.pack_end(&prefs_btn);
-    header.pack_end(&lang_btn);
     header.pack_end(&update_pill);
     header.pack_end(&dpi_pill);
 
@@ -468,7 +485,6 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
         let state = state.clone();
         let nav_stack = nav_stack.clone();
         let nav_pages = nav_pages.clone();
-        let lang_btn = lang_btn.clone();
         let syncing_nav = syncing_nav.clone();
         let rules_nav_page = rules_nav_page.clone();
         let profile_btn = profile_btn.clone();
@@ -476,8 +492,14 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
         let profile_pop = profile_pop.clone();
         let profile_pop_box = profile_pop_box.clone();
         let dpi_pill = dpi_pill.clone();
+        let prefs_btn = prefs_btn.clone();
+        let menu_btn = menu_btn.clone();
+        let m_ref = m_ref.clone();
+        let m_prefs = m_prefs.clone();
+        let m_about = m_about.clone();
         let update_pill = update_pill.clone();
         let err_banner = err_banner.clone();
+        let offline_status = offline_status.clone();
         let toast_overlay = toast_overlay.clone();
         let workspace_stack = workspace_stack.clone();
         let insp_stack = insp_stack.clone();
@@ -534,17 +556,38 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
                 )
             };
 
-            // Mise à jour dynamique FR / EN de la barre d'onglets
-            lang_btn.set_label(match lang {
-                Lang::Fr => "FR",
-                Lang::En => "EN",
-            });
+            // Mise à jour dynamique FR / EN de l'en-tête, du menu et des onglets
             for &(_, l_fr, l_en, ref page) in &nav_pages {
                 let want = t(lang, l_fr, l_en);
                 if page.title().as_deref() != Some(want) {
                     page.set_title(Some(want));
                 }
             }
+            dpi_pill.set_tooltip_text(Some(t(
+                lang,
+                "Configurer les paliers DPI",
+                "Configure DPI stages",
+            )));
+            prefs_btn.set_tooltip_text(Some(t(
+                lang,
+                "Paramètres et intégrations",
+                "Preferences and integrations",
+            )));
+            menu_btn.set_tooltip_text(Some(t(lang, "Menu principal", "Main menu")));
+            m_ref.set_label(t(lang, "Actualiser la souris", "Refresh mouse"));
+            m_prefs.set_label(t(lang, "Paramètres…", "Preferences…"));
+            m_about.set_label(t(lang, "À propos de G502 Hub", "About G502 Hub"));
+            err_banner.set_button_label(Some(t(lang, "Réessayer", "Retry")));
+            offline_status.set_title(t(
+                lang,
+                "En attente de la G502 HERO",
+                "Waiting for G502 HERO",
+            ));
+            offline_status.set_description(Some(t(
+                lang,
+                "Branchez la souris ou vérifiez les permissions matériel dans les Paramètres.",
+                "Plug in your mouse or check device permissions in Preferences.",
+            )));
 
             // Toasts natifs libadwaita
             for t in toasts {
@@ -573,10 +616,17 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
 
             // Bouton MAJ
             if service_ahead {
-                update_pill.set_label(&format!("Redémarrer · v{service_ver}"));
+                update_pill.set_label(&format!(
+                    "{} · v{service_ver}",
+                    t(lang, "Redémarrer", "Restart")
+                ));
                 update_pill.set_visible(true);
             } else if let Some(u) = &upd_info {
-                update_pill.set_label(&format!("MAJ v{}", u.latest_version));
+                update_pill.set_label(&format!(
+                    "{} v{}",
+                    t(lang, "MAJ", "Update"),
+                    u.latest_version
+                ));
                 update_pill.set_visible(true);
             } else {
                 update_pill.set_visible(false);
@@ -596,7 +646,8 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
             // Sélecteur de profil
             profile_btn.set_sensitive(connected && !dirty && !pending);
             let pm_sig = format!(
-                "{slot}|{connected}|{:?}",
+                "{:?}|{slot}|{connected}|{:?}",
+                lang,
                 profiles
                     .iter()
                     .map(|p| (&p.name, p.leds.get(1).map(|l| (l.effect, l.color))))
@@ -606,17 +657,25 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
                 *last_pm_sig.borrow_mut() = pm_sig;
                 clear_box(&profile_btn_box);
                 if connected && let Some(active_p) = profiles.get(slot.saturating_sub(1)) {
-                    let pname = profile_display_name(active_p, slot);
+                    let pname = profile_display_name(lang, active_p, slot);
                     profile_btn_box.append(&color_dot(profile_led_rgb(active_p), 9));
                     profile_btn_box.append(&gtk4::Label::new(Some(&format!(
                         "P{slot} · {pname} ▾"
                     ))));
                 } else {
-                    profile_btn_box.append(&gtk4::Label::new(Some("Hors ligne")));
+                    profile_btn_box.append(&gtk4::Label::new(Some(t(
+                        lang,
+                        "Hors ligne",
+                        "Offline",
+                    ))));
                 }
 
                 clear_box(&profile_pop_box);
-                let pop_title = gtk4::Label::new(Some("PROFILS MÉMOIRE INTERNE"));
+                let pop_title = gtk4::Label::new(Some(t(
+                    lang,
+                    "PROFILS MÉMOIRE INTERNE",
+                    "ONBOARD PROFILES",
+                )));
                 pop_title.set_xalign(0.0);
                 pop_title.add_css_class("caption-upper");
                 pop_title.set_margin_start(6);
@@ -634,7 +693,7 @@ fn build_ui(app: &adw::Application, initial_tab: String) {
                     row.append(&color_dot(profile_led_rgb(p), 9));
                     let lbl = gtk4::Label::new(Some(&format!(
                         "P{s_num} · {}",
-                        profile_display_name(p, s_num)
+                        profile_display_name(lang, p, s_num)
                     )));
                     lbl.set_xalign(0.0);
                     lbl.set_hexpand(true);

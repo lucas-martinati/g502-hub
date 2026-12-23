@@ -108,7 +108,7 @@ pub fn autostart(on: bool) -> Result<()> {
         fs::write(
             p,
             format!(
-                "[Desktop Entry]\nType=Application\nName=G502 Hub\nExec=\"{}\" --background\nIcon=input-mouse\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
+                "[Desktop Entry]\nType=Application\nName=G502 Hub\nExec=\"{}\" --background\nIcon=io.github.lucas_martinati.G502Hub\nTerminal=false\nX-GNOME-Autostart-enabled=true\n",
                 exe.display()
                     .to_string()
                     .replace('\\', "\\\\")

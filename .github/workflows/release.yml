@@ -87,12 +87,13 @@ jobs:
           PKG_DIR="g502-hub-${VERSION}-${ARCH}"
           STABLE_ARCHIVE="g502-hub-${ARCH}.tar.gz"
 
-          mkdir -p "${PKG_DIR}/udev"
+          mkdir -p "${PKG_DIR}/udev" "${PKG_DIR}/assets"
           cp target/release/g502-hub "${PKG_DIR}/"
           cp target/release/g502-hubd "${PKG_DIR}/"
           cp install.sh "${PKG_DIR}/"
           chmod +x "${PKG_DIR}/install.sh" "${PKG_DIR}/g502-hub" "${PKG_DIR}/g502-hubd"
           cp udev/70-g502-hub.rules "${PKG_DIR}/udev/"
+          cp assets/io.github.lucas_martinati.G502Hub.svg "${PKG_DIR}/assets/"
           cp LICENSE NOTICE.md README.md "${PKG_DIR}/"
 
           tar -czvf "${PKG_DIR}.tar.gz" "${PKG_DIR}"

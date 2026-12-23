@@ -1,5 +1,5 @@
 //! Widgets GTK4 + libadwaita + PangoCairo réutilisables (piste DPI, roue chromatique, aides).
-use crate::state::{SharedState, hex_to_rgb, hsv_to_rgb, rgb_to_hex, rgb_to_hsv};
+use crate::state::{Lang, SharedState, hex_to_rgb, hsv_to_rgb, rgb_to_hex, rgb_to_hsv, t};
 use g502_hub::parity;
 use gtk4::{cairo, pango, prelude::*};
 use libadwaita as adw;
@@ -109,6 +109,7 @@ pub fn rounded_rect_path(cr: &cairo::Context, x: f64, y: f64, w: f64, h: f64, r:
 /// Dialogue de confirmation natif libadwaita (non bloquant).
 pub fn confirm_alert(
     parent: &impl IsA<gtk4::Widget>,
+    lang: Lang,
     heading: &str,
     body: &str,
     confirm_label: &str,
@@ -116,7 +117,7 @@ pub fn confirm_alert(
     on_confirm: impl Fn() + 'static,
 ) {
     let dlg = adw::AlertDialog::new(Some(heading), Some(body));
-    dlg.add_response("cancel", "Annuler");
+    dlg.add_response("cancel", t(lang, "Annuler", "Cancel"));
     dlg.add_response("confirm", confirm_label);
     dlg.set_default_response(Some("cancel"));
     dlg.set_close_response("cancel");

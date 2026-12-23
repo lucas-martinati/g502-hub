@@ -1,6 +1,6 @@
-//! Studio Macros façon Logitech G HUB (3 cartes de type, Démarrer maintenant, timeline en touches clavier).
+//! Studio Macros façon Logitech G HUB (100% bilingue FR / EN).
 use crate::{
-    state::{SharedState, make_id, new_macro},
+    state::{Lang, SharedState, make_id, new_macro_for, t},
     widgets::{clear_box, confirm_alert},
 };
 use g502_hub::parity;
@@ -10,32 +10,43 @@ use libadwaita::prelude::*;
 use serde_json::{Value, json};
 use std::{cell::RefCell, rc::Rc};
 
-const MACRO_MODES: &[(&str, &str, &str)] = &[
-    ("once", "Sans répétition", "Exécute la séquence une seule fois"),
+const MACRO_MODES: &[(&str, &str, &str, &str, &str)] = &[
+    (
+        "once",
+        "Sans répétition",
+        "No Repeat",
+        "Exécute la séquence une seule fois",
+        "Plays the sequence once on press",
+    ),
     (
         "while_held",
         "Répéter tant que maintenu",
+        "Repeat While Holding",
         "Boucle tant que le bouton reste enfoncé",
+        "Loops while the button stays held",
     ),
     (
         "toggle",
         "Basculer (Toggle)",
+        "Toggle",
         "Démarre au premier clic, s'arrête au suivant",
+        "Starts on first press, stops on second",
     ),
 ];
 
-const MEDIA_KEYS: &[(&str, &str)] = &[
-    ("play", "Lecture / Pause"),
-    ("next", "Piste suivante"),
-    ("prev", "Piste précédente"),
-    ("stop", "Arrêt"),
-    ("vol-up", "Volume +"),
-    ("vol-down", "Volume −"),
-    ("mute", "Muet"),
+const MEDIA_KEYS: &[(&str, &str, &str)] = &[
+    ("play", "Lecture / Pause", "Play / Pause"),
+    ("next", "Piste suivante", "Next Track"),
+    ("prev", "Piste précédente", "Previous Track"),
+    ("stop", "Arrêt", "Stop"),
+    ("vol-up", "Volume +", "Volume Up"),
+    ("vol-down", "Volume −", "Volume Down"),
+    ("mute", "Muet", "Mute"),
 ];
 
 pub struct MacrosPage {
     pub root: gtk4::Box,
+    new_btn: gtk4::Button,
     list_box: gtk4::Box,
     editor_box: gtk4::Box,
     last_list_sig: Rc<RefCell<String>>,
@@ -48,11 +59,9 @@ impl MacrosPage {
         root.set_hexpand(true);
         root.set_vexpand(true);
 
-        // Colonne gauche : Bibliothèque de macros
         let left = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         left.add_css_class("inspector-pane");
         left.set_size_request(272, -1);
-        left.set_margin_start(0);
 
         let left_inner = gtk4::Box::new(gtk4::Orientation::Vertical, 12);
         left_inner.set_margin_start(14);
@@ -61,7 +70,12 @@ impl MacrosPage {
         left_inner.set_margin_bottom(16);
         left_inner.set_vexpand(true);
 
-        let new_btn = gtk4::Button::with_label("+ Nouvelle macro");
+        let init_lang = state.borrow().lang;
+        let new_btn = gtk4::Button::with_label(t(
+            init_lang,
+            "+ Nouvelle macro",
+            "+ New Macro",
+        ));
         new_btn.add_css_class("suggested-action");
         new_btn.add_css_class("pill");
         {
@@ -69,7 +83,7 @@ impl MacrosPage {
             let cb = on_change.clone();
             new_btn.connect_clicked(move |_| {
                 let mut st = s.borrow_mut();
-                let m = new_macro();
+                let m = new_macro_for(st.lang);
                 st.selected_macro_id = m["id"].as_str().map(str::to_owned);
                 st.macro_draft = Some(m);
                 st.macro_dirty = true;
@@ -90,7 +104,6 @@ impl MacrosPage {
         left_inner.append(&list_scroll);
         left.append(&left_inner);
 
-        // Droite : Grand studio aéré
         let right_scroll = gtk4::ScrolledWindow::new();
         right_scroll.set_hscrollbar_policy(gtk4::PolicyType::Never);
         right_scroll.set_hexpand(true);
@@ -112,6 +125,7 @@ impl MacrosPage {
 
         Self {
             root,
+            new_btn,
             list_box,
             editor_box,
             last_list_sig: Rc::new(RefCell::new(String::new())),
@@ -125,9 +139,10 @@ impl MacrosPage {
         parent: &gtk4::Widget,
         on_change: &Rc<dyn Fn()>,
     ) {
-        let (macros, sel_id, draft, dirty, sel_step, recording, cap_step, typing) = {
+        let (lang, macros, sel_id, draft, dirty, sel_step, recording, cap_step, typing) = {
             let st = state.borrow();
             (
+                st.lang,
                 st.settings["macros"].as_array().cloned().unwrap_or_default(),
                 st.selected_macro_id.clone(),
                 st.macro_draft.clone(),
@@ -139,8 +154,11 @@ impl MacrosPage {
             )
         };
 
+        self.new_btn
+            .set_label(t(lang, "+ Nouvelle macro", "+ New Macro"));
+
         // 1. Liste gauche
-        let list_sig = format!("{:?}|{:?}|{dirty}", macros, sel_id);
+        let list_sig = format!("{:?}|{:?}|{:?}|{dirty}", lang, macros, sel_id);
         if *self.last_list_sig.borrow() != list_sig {
             *self.last_list_sig.borrow_mut() = list_sig;
             clear_box(&self.list_box);
@@ -148,8 +166,9 @@ impl MacrosPage {
             if let Some(d) = &draft
                 && !macros.iter().any(|m| m["id"] == d["id"])
             {
-                self.list_box
-                    .append(&build_macro_list_card(d, true, true, state, on_change));
+                self.list_box.append(&build_macro_list_card(
+                    lang, d, true, true, state, on_change,
+                ));
             }
             for m in &macros {
                 let id = m["id"].as_str().unwrap_or("");
@@ -160,6 +179,7 @@ impl MacrosPage {
                     m
                 };
                 self.list_box.append(&build_macro_list_card(
+                    lang,
                     show,
                     is_sel,
                     is_sel && dirty,
@@ -168,7 +188,11 @@ impl MacrosPage {
                 ));
             }
             if macros.is_empty() && draft.is_none() {
-                let empty = gtk4::Label::new(Some("Aucune macro pour le moment."));
+                let empty = gtk4::Label::new(Some(t(
+                    lang,
+                    "Aucune macro pour le moment.",
+                    "No macros yet.",
+                )));
                 empty.add_css_class("dim-label");
                 empty.set_margin_top(20);
                 self.list_box.append(&empty);
@@ -177,8 +201,8 @@ impl MacrosPage {
 
         // 2. Studio droite
         let editor_sig = format!(
-            "{:?}|{dirty}|{:?}|{recording}|{:?}",
-            draft, sel_step, cap_step
+            "{:?}|{:?}|{dirty}|{:?}|{recording}|{:?}",
+            lang, draft, sel_step, cap_step
         );
         if *self.last_editor_sig.borrow() == editor_sig {
             return;
@@ -189,11 +213,13 @@ impl MacrosPage {
         let Some(m) = draft else {
             let status = adw::StatusPage::new();
             status.set_icon_name(Some("media-playback-start-symbolic"));
-            status.set_title("Studio Macros");
-            status.set_description(Some(
+            status.set_title(t(lang, "Studio Macros", "Macro Studio"));
+            status.set_description(Some(t(
+                lang,
                 "Enregistrez des séquences de touches, du texte ou des clics souris, puis glissez vos macros sur les boutons de la G502.",
-            ));
-            let btn = gtk4::Button::with_label("Créer une macro");
+                "Record keystrokes, text, or mouse clicks, then drag your macros onto any G502 button.",
+            )));
+            let btn = gtk4::Button::with_label(t(lang, "Créer une macro", "Create a macro"));
             btn.add_css_class("suggested-action");
             btn.add_css_class("pill");
             btn.set_halign(gtk4::Align::Center);
@@ -201,7 +227,7 @@ impl MacrosPage {
             let cb = on_change.clone();
             btn.connect_clicked(move |_| {
                 let mut st = s.borrow_mut();
-                let nm = new_macro();
+                let nm = new_macro_for(st.lang);
                 st.selected_macro_id = nm["id"].as_str().map(str::to_owned);
                 st.macro_draft = Some(nm);
                 st.macro_dirty = true;
@@ -227,13 +253,17 @@ impl MacrosPage {
         let validation = parity::macro_size(&m, &typing);
         let exists_saved = macros.iter().any(|x| x["id"] == m["id"]);
 
-        // ── En-tête : Titre + Actions ──
+        // En-tête
         let hdr = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         let name_e = gtk4::Entry::new();
         name_e.add_css_class("macro-title-entry");
         name_e.set_hexpand(true);
-        name_e.set_text(m["name"].as_str().unwrap_or("Nouvelle macro"));
-        name_e.set_placeholder_text(Some("Nom de la macro"));
+        name_e.set_text(
+            m["name"]
+                .as_str()
+                .unwrap_or(t(lang, "Nouvelle macro", "New Macro")),
+        );
+        name_e.set_placeholder_text(Some(t(lang, "Nom de la macro", "Macro name")));
         {
             let s = state.clone();
             name_e.connect_changed(move |e| {
@@ -248,25 +278,27 @@ impl MacrosPage {
 
         let dup_btn = gtk4::Button::from_icon_name("edit-copy-symbolic");
         dup_btn.add_css_class("flat");
-        dup_btn.set_tooltip_text(Some("Dupliquer"));
+        dup_btn.set_tooltip_text(Some(t(lang, "Dupliquer", "Duplicate")));
         {
             let s = state.clone();
             let cb = on_change.clone();
             let cur = m.clone();
             dup_btn.connect_clicked(move |_| {
+                let mut st = s.borrow_mut();
+                let l = st.lang;
                 let mut copy = cur.clone();
                 copy["id"] = json!(make_id());
                 copy["name"] = json!(format!(
-                    "{} (copie)",
-                    cur["name"].as_str().unwrap_or("Macro")
+                    "{} ({})",
+                    cur["name"].as_str().unwrap_or("Macro"),
+                    t(l, "copie", "copy")
                 ));
-                let mut st = s.borrow_mut();
                 st.selected_macro_id = copy["id"].as_str().map(str::to_owned);
                 st.macro_draft = Some(copy.clone());
                 st.macro_dirty = false;
                 st.selected_macro_step = None;
                 st.send("save_macro", copy);
-                st.notify("success", "Macro dupliquée");
+                st.notify("success", t(l, "Macro dupliquée", "Macro duplicated"));
                 drop(st);
                 cb();
             });
@@ -274,7 +306,7 @@ impl MacrosPage {
 
         let del_btn = gtk4::Button::from_icon_name("user-trash-symbolic");
         del_btn.add_css_class("flat");
-        del_btn.set_tooltip_text(Some("Supprimer"));
+        del_btn.set_tooltip_text(Some(t(lang, "Supprimer", "Delete")));
         {
             let s = state.clone();
             let p = parent.clone();
@@ -282,14 +314,23 @@ impl MacrosPage {
             let id_del = macro_id.clone();
             let mname = m["name"].as_str().unwrap_or("Macro").to_string();
             del_btn.connect_clicked(move |_| {
+                let l = s.borrow().lang;
                 let s2 = s.clone();
                 let cb2 = cb.clone();
                 let id2 = id_del.clone();
                 confirm_alert(
                     &p,
-                    &format!("Supprimer « {mname} » ?"),
-                    "Cette macro sera définitivement effacée.",
-                    "Supprimer",
+                    l,
+                    &match l {
+                        Lang::Fr => format!("Supprimer « {mname} » ?"),
+                        Lang::En => format!("Delete “{mname}”?"),
+                    },
+                    t(
+                        l,
+                        "Cette macro sera définitivement effacée.",
+                        "This macro will be permanently removed.",
+                    ),
+                    t(l, "Supprimer", "Delete"),
                     true,
                     move || {
                         let mut st = s2.borrow_mut();
@@ -302,7 +343,7 @@ impl MacrosPage {
                         st.macro_dirty = false;
                         st.recording = false;
                         st.capture_step = None;
-                        st.notify("info", "Macro supprimée");
+                        st.notify("info", t(l, "Macro supprimée", "Macro deleted"));
                         drop(st);
                         cb2();
                     },
@@ -311,9 +352,9 @@ impl MacrosPage {
         }
 
         let save_btn = gtk4::Button::with_label(if dirty {
-            "Enregistrer *"
+            t(lang, "Enregistrer *", "Save *")
         } else {
-            "Enregistrer"
+            t(lang, "Enregistrer", "Save")
         });
         save_btn.add_css_class("suggested-action");
         save_btn.add_css_class("pill");
@@ -323,6 +364,7 @@ impl MacrosPage {
             let cb = on_change.clone();
             save_btn.connect_clicked(move |_| {
                 let mut st = s.borrow_mut();
+                let l = st.lang;
                 let Some(mut draft_val) = st.macro_draft.clone() else {
                     return;
                 };
@@ -340,7 +382,13 @@ impl MacrosPage {
                 st.selected_macro_id = draft_val["id"].as_str().map(str::to_owned);
                 st.macro_dirty = false;
                 st.send("save_macro", draft_val);
-                st.notify("success", format!("Macro « {nm} » enregistrée"));
+                st.notify(
+                    "success",
+                    match l {
+                        Lang::Fr => format!("Macro « {nm} » enregistrée"),
+                        Lang::En => format!("Saved macro “{nm}”"),
+                    },
+                );
                 drop(st);
                 cb();
             });
@@ -351,25 +399,25 @@ impl MacrosPage {
         hdr.append(&save_btn);
         self.editor_box.append(&hdr);
 
-        // ── 3 Cartes de type G HUB ──
+        // 3 Cartes de type G HUB
         let mode_row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
         mode_row.set_homogeneous(true);
-        for &(key, title, desc) in MACRO_MODES {
+        for &(key, t_fr, t_en, d_fr, d_en) in MACRO_MODES {
             let btn = gtk4::Button::new();
             btn.add_css_class("mode-card");
             if mode == key {
                 btn.add_css_class("mode-card-active");
             }
             let inner = gtk4::Box::new(gtk4::Orientation::Vertical, 4);
-            let t = gtk4::Label::new(Some(title));
-            t.set_xalign(0.0);
-            t.add_css_class("heading");
-            let d = gtk4::Label::new(Some(desc));
+            let title = gtk4::Label::new(Some(t(lang, t_fr, t_en)));
+            title.set_xalign(0.0);
+            title.add_css_class("heading");
+            let d = gtk4::Label::new(Some(t(lang, d_fr, d_en)));
             d.set_xalign(0.0);
             d.set_wrap(true);
             d.add_css_class("caption");
             d.add_css_class("dim-label");
-            inner.append(&t);
+            inner.append(&title);
             inner.append(&d);
             btn.set_child(Some(&inner));
 
@@ -388,12 +436,20 @@ impl MacrosPage {
         }
         self.editor_box.append(&mode_row);
 
-        // ── Options sobrement groupées (Délais standard + Mémoire interne) ──
+        // Options (Délais standard + Mémoire interne)
         let opts_grp = adw::PreferencesGroup::new();
 
         let std_row = adw::ActionRow::new();
-        std_row.set_title("Utiliser les délais standard");
-        std_row.set_subtitle("Applique un délai uniforme propre entre les actions (façon G HUB)");
+        std_row.set_title(t(
+            lang,
+            "Utiliser les délais standard",
+            "Use standard delays",
+        ));
+        std_row.set_subtitle(t(
+            lang,
+            "Applique un délai uniforme propre entre les actions (façon G HUB)",
+            "Applies a clean uniform delay between actions (G HUB style)",
+        ));
         let std_spin = gtk4::SpinButton::with_range(5.0, 5000.0, 5.0);
         std_spin.set_value(std_delay_ms as f64);
         std_spin.set_valign(gtk4::Align::Center);
@@ -455,11 +511,26 @@ impl MacrosPage {
         opts_grp.add(&std_row);
 
         let mem_row = adw::SwitchRow::new();
-        mem_row.set_title("Stocker dans la mémoire interne de la souris");
-        mem_row.set_subtitle(&match &validation {
-            Ok(Some(bytes)) if on_mouse => format!("Fonctionne sans le service · {bytes} / 252 octets"),
-            Ok(_) => "Fonctionne même sur un autre PC sans logiciel".into(),
-            Err(e) => format!("Incompatible mémoire interne : {e}"),
+        mem_row.set_title(t(
+            lang,
+            "Stocker dans la mémoire interne de la souris",
+            "Store in mouse onboard memory",
+        ));
+        mem_row.set_subtitle(&match (&validation, lang) {
+            (Ok(Some(bytes)), Lang::Fr) if on_mouse => {
+                format!("Fonctionne sans le service · {bytes} / 252 octets")
+            }
+            (Ok(Some(bytes)), Lang::En) if on_mouse => {
+                format!("Works without the service · {bytes} / 252 bytes")
+            }
+            (Ok(_), _) => t(
+                lang,
+                "Fonctionne même sur un autre PC sans logiciel",
+                "Works even on another PC without software",
+            )
+            .into(),
+            (Err(e), Lang::Fr) => format!("Incompatible mémoire interne : {e}"),
+            (Err(e), Lang::En) => format!("Incompatible with onboard memory: {e}"),
         });
         mem_row.set_active(on_mouse);
         {
@@ -480,24 +551,26 @@ impl MacrosPage {
         self.editor_box.append(&opts_grp);
 
         if let Err(err_msg) = &validation {
-            let banner = adw::Banner::new(&format!("Validation : {err_msg}"));
+            let banner = adw::Banner::new(&format!("Validation: {err_msg}"));
             banner.set_revealed(true);
             self.editor_box.append(&banner);
         }
 
-        // ── Zone Timeline visuelle G HUB ──
+        // Zone Timeline visuelle G HUB
         let timeline_box = gtk4::Box::new(gtk4::Orientation::Vertical, 14);
         timeline_box.add_css_class("timeline-surface");
         if recording {
             timeline_box.add_css_class("timeline-recording");
         }
 
-        // Barre d'outils en haut de la timeline : "+ Démarrer maintenant" / Arrêter + vider
         let bar = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
 
         if recording {
-            let stop_btn =
-                gtk4::Button::with_label("■ Arrêter l'enregistrement (ou appuyez sur Échap)");
+            let stop_btn = gtk4::Button::with_label(t(
+                lang,
+                "■ Arrêter l'enregistrement (ou appuyez sur Échap)",
+                "■ Stop recording (or press Esc)",
+            ));
             stop_btn.add_css_class("destructive-action");
             stop_btn.add_css_class("pill");
             let s = state.clone();
@@ -511,13 +584,16 @@ impl MacrosPage {
             });
             bar.append(&stop_btn);
         } else {
-            // Bouton central "Démarrer maintenant" façon G HUB
             let start_menu = gtk4::MenuButton::new();
             start_menu.add_css_class("suggested-action");
             start_menu.add_css_class("pill");
             let start_lbl = gtk4::Box::new(gtk4::Orientation::Horizontal, 6);
             start_lbl.append(&gtk4::Image::from_icon_name("list-add-symbolic"));
-            start_lbl.append(&gtk4::Label::new(Some("Démarrer maintenant")));
+            start_lbl.append(&gtk4::Label::new(Some(t(
+                lang,
+                "Démarrer maintenant",
+                "Start Now",
+            ))));
             start_menu.set_child(Some(&start_lbl));
 
             let pop = gtk4::Popover::new();
@@ -559,8 +635,12 @@ impl MacrosPage {
                 let cb = on_change.clone();
                 pbox.append(&add_pop_item(
                     "media-record-symbolic",
-                    "Enregistrer les frappes",
-                    "Capture vos touches et timings en direct",
+                    t(lang, "Enregistrer les frappes", "Record Keystrokes"),
+                    t(
+                        lang,
+                        "Capture vos touches et timings en direct",
+                        "Captures your keystrokes and timing live",
+                    ),
                     Box::new(move || {
                         let mut st = s.borrow_mut();
                         st.recording = true;
@@ -577,8 +657,12 @@ impl MacrosPage {
                 let cb = on_change.clone();
                 pbox.append(&add_pop_item(
                     "input-keyboard-symbolic",
-                    "Ajouter une touche / raccourci",
-                    "Insère un appui touche modifiable",
+                    t(lang, "Ajouter une touche / raccourci", "Add Key / Shortcut"),
+                    t(
+                        lang,
+                        "Insère un appui touche modifiable",
+                        "Inserts an editable key press step",
+                    ),
                     Box::new(move || {
                         push_step(&s, json!({"kind": "key", "args": {"combo": "space"}}));
                         cb();
@@ -590,10 +674,15 @@ impl MacrosPage {
                 let cb = on_change.clone();
                 pbox.append(&add_pop_item(
                     "insert-text-symbolic",
-                    "Texte et émojis",
-                    "Tape automatiquement une chaîne de texte",
+                    t(lang, "Texte et émojis", "Text & Emojis"),
+                    t(
+                        lang,
+                        "Tape automatiquement une chaîne de texte",
+                        "Automatically types a string of text",
+                    ),
                     Box::new(move || {
-                        push_step(&s, json!({"kind": "text", "args": {"text": "Bonjour"}}));
+                        let sample = t(s.borrow().lang, "Bonjour", "Hello");
+                        push_step(&s, json!({"kind": "text", "args": {"text": sample}}));
                         cb();
                     }),
                 ));
@@ -603,8 +692,12 @@ impl MacrosPage {
                 let cb = on_change.clone();
                 pbox.append(&add_pop_item(
                     "alarm-symbolic",
-                    "Délai",
-                    "Ajoute une pause précise en millisecondes",
+                    t(lang, "Délai", "Delay"),
+                    t(
+                        lang,
+                        "Ajoute une pause précise en millisecondes",
+                        "Adds a precise pause in milliseconds",
+                    ),
                     Box::new(move || {
                         let ms = s
                             .borrow()
@@ -622,8 +715,16 @@ impl MacrosPage {
                 let cb = on_change.clone();
                 pbox.append(&add_pop_item(
                     "input-mouse-symbolic",
-                    "Action souris (clic / molette / mouvement)",
-                    "Insère un clic gauche, droit, molette ou déplacement",
+                    t(
+                        lang,
+                        "Action souris (clic / molette / mouvement)",
+                        "Mouse Action (click / scroll / move)",
+                    ),
+                    t(
+                        lang,
+                        "Insère un clic gauche, droit, molette ou déplacement",
+                        "Inserts a left, right, middle click or move",
+                    ),
                     Box::new(move || {
                         push_step(&s, json!({"kind": "click", "args": {"button": "left"}}));
                         cb();
@@ -635,8 +736,12 @@ impl MacrosPage {
                 let cb = on_change.clone();
                 pbox.append(&add_pop_item(
                     "audio-volume-high-symbolic",
-                    "Contrôle multimédia",
-                    "Lecture, piste suivante, volume…",
+                    t(lang, "Contrôle multimédia", "Media Control"),
+                    t(
+                        lang,
+                        "Lecture, piste suivante, volume…",
+                        "Play, next track, volume…",
+                    ),
                     Box::new(move || {
                         push_step(&s, json!({"kind": "media", "args": {"action": "play"}}));
                         cb();
@@ -648,8 +753,7 @@ impl MacrosPage {
             start_menu.set_popover(Some(&pop));
             bar.append(&start_menu);
 
-            // Raccourci direct Enregistrer en 1 clic
-            let rec_quick = gtk4::Button::with_label("● Enregistrer");
+            let rec_quick = gtk4::Button::with_label(t(lang, "● Enregistrer", "● Record"));
             rec_quick.add_css_class("pill");
             {
                 let s = state.clone();
@@ -671,13 +775,17 @@ impl MacrosPage {
         spacer.set_hexpand(true);
         bar.append(&spacer);
 
-        let count_lbl = gtk4::Label::new(Some(&format!("{} étapes", steps.len())));
+        let count_lbl = gtk4::Label::new(Some(&format!(
+            "{} {}",
+            steps.len(),
+            t(lang, "étapes", "steps")
+        )));
         count_lbl.add_css_class("dim-label");
         count_lbl.add_css_class("caption");
         bar.append(&count_lbl);
 
         if !steps.is_empty() && !recording {
-            let clr = gtk4::Button::with_label("Vider");
+            let clr = gtk4::Button::with_label(t(lang, "Vider", "Clear"));
             clr.add_css_class("flat");
             let s = state.clone();
             let cb = on_change.clone();
@@ -695,12 +803,19 @@ impl MacrosPage {
         }
         timeline_box.append(&bar);
 
-        // Chips visuels en touches de clavier (FlowBox)
         if steps.is_empty() {
             let empty = gtk4::Label::new(Some(if recording {
-                "Enregistrement actif — tapez vos touches maintenant (Échap pour terminer)…"
+                t(
+                    lang,
+                    "Enregistrement actif — tapez vos touches maintenant (Échap pour terminer)…",
+                    "Recording active — press your keys now (Esc to stop)…",
+                )
             } else {
-                "Cliquez « Démarrer maintenant » ou « ● Enregistrer » pour construire votre séquence."
+                t(
+                    lang,
+                    "Cliquez « Démarrer maintenant » ou « ● Enregistrer » pour construire votre séquence.",
+                    "Click “Start Now” or “● Record” to build your sequence.",
+                )
             }));
             empty.add_css_class("dim-label");
             empty.set_margin_top(24);
@@ -719,7 +834,7 @@ impl MacrosPage {
                     continue;
                 }
                 let is_sel = sel_step == Some(idx);
-                let chip = build_step_chip(step, is_sel);
+                let chip = build_step_chip(lang, step, is_sel);
                 let s = state.clone();
                 let cb = on_change.clone();
                 chip.connect_clicked(move |_| {
@@ -738,13 +853,13 @@ impl MacrosPage {
             timeline_box.append(&flow);
         }
 
-        // Inspecteur rapide de l'étape sélectionnée (sous la timeline)
         if let Some(idx) = sel_step
             && let Some(step) = steps.get(idx)
         {
             let sep = gtk4::Separator::new(gtk4::Orientation::Horizontal);
             timeline_box.append(&sep);
             timeline_box.append(&build_step_inspector(
+                lang,
                 idx,
                 steps.len(),
                 step,
@@ -770,6 +885,7 @@ fn push_step(state: &SharedState, step: Value) {
 }
 
 fn build_macro_list_card(
+    lang: Lang,
     m: &Value,
     selected: bool,
     dirty: bool,
@@ -781,9 +897,9 @@ fn build_macro_list_card(
     let count = m["steps"].as_array().map(|a| a.len()).unwrap_or(0);
     let on_mouse = m["target"] == "mouse";
     let mode_lbl = match m["mode"].as_str().unwrap_or("once") {
-        "while_held" => "Maintenu",
-        "toggle" => "Basculer",
-        _ => "Unique",
+        "while_held" => t(lang, "Maintenu", "Held"),
+        "toggle" => t(lang, "Basculer", "Toggle"),
+        _ => t(lang, "Unique", "Once"),
     };
 
     let btn = gtk4::Button::new();
@@ -805,12 +921,15 @@ fn build_macro_list_card(
     title.add_css_class("heading");
     top.append(&title);
     if on_mouse {
-        let badge = gtk4::Label::new(Some("Souris"));
+        let badge = gtk4::Label::new(Some(t(lang, "Souris", "Onboard")));
         badge.add_css_class("pill-badge");
         badge.add_css_class("pill-cyan");
         top.append(&badge);
     }
-    let sub = gtk4::Label::new(Some(&format!("{mode_lbl} · {count} étapes")));
+    let sub = gtk4::Label::new(Some(&format!(
+        "{mode_lbl} · {count} {}",
+        t(lang, "étapes", "steps")
+    )));
     sub.set_xalign(0.0);
     sub.add_css_class("caption");
     sub.add_css_class("dim-label");
@@ -836,7 +955,7 @@ fn build_macro_list_card(
     btn
 }
 
-fn build_step_chip(step: &Value, selected: bool) -> gtk4::Button {
+fn build_step_chip(lang: Lang, step: &Value, selected: bool) -> gtk4::Button {
     let kind = step["kind"].as_str().unwrap_or("key");
     let args = &step["args"];
     let (label, extra_cls) = match kind {
@@ -857,34 +976,36 @@ fn build_step_chip(step: &Value, selected: bool) -> gtk4::Button {
             "macro-chip-down",
         ),
         "text" => {
-            let t = args["text"].as_str().unwrap_or("");
-            let short: String = t.chars().take(16).collect();
+            let txt = args["text"].as_str().unwrap_or("");
+            let short: String = txt.chars().take(16).collect();
             (format!("“{short}”"), "macro-chip-text")
         }
         "click" => {
             let b = match args["button"].as_str().unwrap_or("left") {
-                "right" => "Clic droit",
-                "middle" => "Clic molette",
-                "back" => "Précédent",
-                "forward" => "Suivant",
-                _ => "Clic gauche",
+                "right" => t(lang, "Clic droit", "Right Click"),
+                "middle" => t(lang, "Clic molette", "Middle Click"),
+                "back" => t(lang, "Précédent", "Back"),
+                "forward" => t(lang, "Suivant", "Forward"),
+                _ => t(lang, "Clic gauche", "Left Click"),
             };
             (b.to_string(), "macro-chip-mouse")
         }
         "scroll" => {
             let dy = args["dy"].as_i64().unwrap_or(1);
+            let w = t(lang, "Molette", "Scroll");
             (
                 if dy >= 0 {
-                    format!("Molette ↑ {dy}")
+                    format!("{w} ↑ {dy}")
                 } else {
-                    format!("Molette ↓ {}", -dy)
+                    format!("{w} ↓ {}", -dy)
                 },
                 "macro-chip-mouse",
             )
         }
         "move" => (
             format!(
-                "Dépl. ({}, {})",
+                "{} ({}, {})",
+                t(lang, "Dépl.", "Move"),
                 args["dx"].as_i64().unwrap_or(0),
                 args["dy"].as_i64().unwrap_or(0)
             ),
@@ -894,8 +1015,8 @@ fn build_step_chip(step: &Value, selected: bool) -> gtk4::Button {
             let act = args["action"].as_str().unwrap_or("play");
             let name = MEDIA_KEYS
                 .iter()
-                .find(|&&(k, _)| k == act)
-                .map(|&(_, n)| n)
+                .find(|&&(k, _, _)| k == act)
+                .map(|&(_, fr, en)| t(lang, fr, en))
                 .unwrap_or(act);
             (format!("♪ {name}"), "macro-chip-media")
         }
@@ -917,7 +1038,9 @@ fn build_step_chip(step: &Value, selected: bool) -> gtk4::Button {
     b
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_step_inspector(
+    lang: Lang,
     idx: usize,
     total: usize,
     step: &Value,
@@ -931,7 +1054,11 @@ fn build_step_inspector(
     let row = gtk4::Box::new(gtk4::Orientation::Horizontal, 10);
     row.set_valign(gtk4::Align::Center);
 
-    let title = gtk4::Label::new(Some(&format!("Étape #{}", idx + 1)));
+    let title = gtk4::Label::new(Some(&format!(
+        "{} #{}",
+        t(lang, "Étape", "Step"),
+        idx + 1
+    )));
     title.add_css_class("heading");
     row.append(&title);
 
@@ -962,13 +1089,22 @@ fn build_step_inspector(
         "key" | "key-down" | "key-up" => {
             let mode_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
             mode_box.add_css_class("linked");
-            for &(k, lbl) in &[("key", "Tap"), ("key-down", "Appui ↓"), ("key-up", "Relâch. ↑")]
-            {
-                let tb = gtk4::ToggleButton::with_label(lbl);
+            let mut first_k: Option<gtk4::ToggleButton> = None;
+            for &(k, l_fr, l_en) in &[
+                ("key", "Tap", "Tap"),
+                ("key-down", "Appui ↓", "Down ↓"),
+                ("key-up", "Relâch. ↑", "Up ↑"),
+            ] {
+                let tb = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
+                if let Some(ref g) = first_k {
+                    tb.set_group(Some(g));
+                } else {
+                    first_k = Some(tb.clone());
+                }
                 tb.set_active(kind == k);
                 let s = state.clone();
                 let cb = on_change.clone();
-                tb.connect_clicked(move |b| {
+                tb.connect_toggled(move |b| {
                     if b.is_active() {
                         let mut st = s.borrow_mut();
                         if let Some(arr) = st
@@ -976,12 +1112,13 @@ fn build_step_inspector(
                             .as_mut()
                             .and_then(|d| d["steps"].as_array_mut())
                             && idx < arr.len()
+                            && arr[idx]["kind"] != k
                         {
                             arr[idx]["kind"] = json!(k);
                             st.macro_dirty = true;
+                            drop(st);
+                            cb();
                         }
-                        drop(st);
-                        cb();
                     }
                 });
                 mode_box.append(&tb);
@@ -989,9 +1126,13 @@ fn build_step_inspector(
             row.append(&mode_box);
 
             let cap = gtk4::Button::with_label(if capturing {
-                "Appuyez sur une touche… (Échap annule)"
+                t(
+                    lang,
+                    "Appuyez sur une touche… (Échap annule)",
+                    "Press a key… (Esc cancels)",
+                )
             } else {
-                "Changer la touche"
+                t(lang, "Changer la touche", "Change Key")
             });
             cap.add_css_class(if capturing {
                 "destructive-action"
@@ -1036,12 +1177,22 @@ fn build_step_inspector(
             let cur = args["button"].as_str().unwrap_or("left");
             let linked = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
             linked.add_css_class("linked");
-            for &(k, l) in &[("left", "Gauche"), ("right", "Droit"), ("middle", "Molette")] {
-                let b = gtk4::ToggleButton::with_label(l);
+            let mut first_c: Option<gtk4::ToggleButton> = None;
+            for &(k, l_fr, l_en) in &[
+                ("left", "Gauche", "Left"),
+                ("right", "Droit", "Right"),
+                ("middle", "Molette", "Middle"),
+            ] {
+                let b = gtk4::ToggleButton::with_label(t(lang, l_fr, l_en));
+                if let Some(ref g) = first_c {
+                    b.set_group(Some(g));
+                } else {
+                    first_c = Some(b.clone());
+                }
                 b.set_active(cur == k);
                 let s = state.clone();
                 let cb = on_change.clone();
-                b.connect_clicked(move |tb| {
+                b.connect_toggled(move |tb| {
                     if tb.is_active() {
                         let mut st = s.borrow_mut();
                         if let Some(arr) = st
@@ -1049,12 +1200,13 @@ fn build_step_inspector(
                             .as_mut()
                             .and_then(|d| d["steps"].as_array_mut())
                             && idx < arr.len()
+                            && arr[idx]["args"]["button"] != k
                         {
                             arr[idx]["args"]["button"] = json!(k);
                             st.macro_dirty = true;
+                            drop(st);
+                            cb();
                         }
-                        drop(st);
-                        cb();
                     }
                 });
                 linked.append(&b);
@@ -1063,18 +1215,21 @@ fn build_step_inspector(
         }
         "media" => {
             let cur = args["action"].as_str().unwrap_or("play");
-            let labels: Vec<&str> = MEDIA_KEYS.iter().map(|&(_, l)| l).collect();
+            let labels: Vec<&str> = MEDIA_KEYS
+                .iter()
+                .map(|&(_, fr, en)| t(lang, fr, en))
+                .collect();
             let dd = gtk4::DropDown::from_strings(&labels);
             let sel_pos = MEDIA_KEYS
                 .iter()
-                .position(|&(k, _)| k == cur)
+                .position(|&(k, _, _)| k == cur)
                 .unwrap_or(0) as u32;
             dd.set_selected(sel_pos);
             let s = state.clone();
             let cb = on_change.clone();
             dd.connect_selected_notify(move |d| {
                 let pos = d.selected() as usize;
-                if let Some(&(k, _)) = MEDIA_KEYS.get(pos) {
+                if let Some(&(k, _, _)) = MEDIA_KEYS.get(pos) {
                     let mut st = s.borrow_mut();
                     if let Some(arr) = st
                         .macro_draft
@@ -1098,7 +1253,6 @@ fn build_step_inspector(
     spacer.set_hexpand(true);
     row.append(&spacer);
 
-    // Déplacer ← / →, Dupliquer, Supprimer
     let left_b = gtk4::Button::from_icon_name("go-previous-symbolic");
     left_b.add_css_class("flat");
     left_b.set_sensitive(idx > 0);
@@ -1146,7 +1300,7 @@ fn build_step_inspector(
     }
     let dup_b = gtk4::Button::from_icon_name("edit-copy-symbolic");
     dup_b.add_css_class("flat");
-    dup_b.set_tooltip_text(Some("Dupliquer cette étape"));
+    dup_b.set_tooltip_text(Some(t(lang, "Dupliquer cette étape", "Duplicate step")));
     {
         let s = state.clone();
         let cb = on_change.clone();
@@ -1169,7 +1323,7 @@ fn build_step_inspector(
     }
     let del_b = gtk4::Button::from_icon_name("user-trash-symbolic");
     del_b.add_css_class("flat");
-    del_b.set_tooltip_text(Some("Supprimer cette étape"));
+    del_b.set_tooltip_text(Some(t(lang, "Supprimer cette étape", "Delete step")));
     {
         let s = state.clone();
         let cb = on_change.clone();

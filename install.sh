@@ -65,6 +65,8 @@ fi
 data="${XDG_DATA_HOME:-$HOME/.local/share}/g502-hub-rust"
 config_root="${XDG_CONFIG_HOME:-$HOME/.config}"
 menu="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+icon_dir="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor/scalable/apps"
+icon_root="${XDG_DATA_HOME:-$HOME/.local/share}/icons/hicolor"
 local_bin="$HOME/.local/bin"
 autostart="$config_root/autostart/io.github.lucas_martinati.G502Hub.desktop"
 legacy_autostart="$config_root/autostart/g502-hub.desktop"
@@ -77,7 +79,7 @@ if [ -x "$data/bin/g502-hubd" ] && "$data/bin/g502-hubd" --status >/dev/null 2>&
     "$data/bin/g502-hubd" --stop >/dev/null 2>&1 || true
 fi
 
-mkdir -p "$data/bin" "$data/backups" "$menu" "$local_bin"
+mkdir -p "$data/bin" "$data/backups" "$menu" "$icon_dir" "$local_bin"
 for binary in g502-hub g502-hubd; do
     install -m755 "$BIN_DIR/$binary" "$data/bin/$binary.new"
     mv "$data/bin/$binary.new" "$data/bin/$binary"
@@ -85,6 +87,11 @@ for binary in g502-hub g502-hubd; do
         ln -sfn "$data/bin/$binary" "$local_bin/$binary"
     fi
 done
+
+if [ -f "$SRC_DIR/assets/io.github.lucas_martinati.G502Hub.svg" ]; then
+    install -m644 "$SRC_DIR/assets/io.github.lucas_martinati.G502Hub.svg" \
+        "$icon_dir/io.github.lucas_martinati.G502Hub.svg"
+fi
 
 for doc in LICENSE NOTICE.md README.md; do
     if [ -f "$SRC_DIR/$doc" ]; then
@@ -102,10 +109,10 @@ Type=Application
 Name=G502 Hub
 Comment=DPI, lighting, buttons and profiles for the Logitech G502 HERO
 Exec="$escaped_gui"
-Icon=input-mouse
+Icon=io.github.lucas_martinati.G502Hub
 Terminal=false
 Categories=Settings;HardwareSettings;
-StartupWMClass=g502-hub
+StartupWMClass=io.github.lucas_martinati.G502Hub
 ENTRY
 
 if [ -f "$legacy_desktop" ] && grep -q "g502-hub-rust/bin/g502-hub" "$legacy_desktop"; then
@@ -127,12 +134,15 @@ if [ "$autostart_enabled" -eq 1 ]; then
 Type=Application
 Name=G502 Hub
 Exec="$escaped_gui" --background
-Icon=input-mouse
+Icon=io.github.lucas_martinati.G502Hub
 Terminal=false
 X-GNOME-Autostart-enabled=true
 AUTO
 fi
 
+if command -v gtk-update-icon-cache >/dev/null 2>&1; then
+    gtk-update-icon-cache -f -t "$icon_root" >/dev/null 2>&1 || true
+fi
 if command -v update-desktop-database >/dev/null 2>&1; then
     update-desktop-database "$menu" >/dev/null 2>&1 || true
 fi

@@ -582,9 +582,17 @@ impl MouseStage {
                         0.5,
                     );
                     let msg = if st.photo_job.is_some() {
-                        "Téléchargement de la photo produit…"
+                        t(
+                            st.lang,
+                            "Téléchargement de la photo produit…",
+                            "Downloading product photo…",
+                        )
                     } else {
-                        "Cliquez pour télécharger la photo de la G502 HERO"
+                        t(
+                            st.lang,
+                            "Cliquez pour télécharger la photo de la G502 HERO",
+                            "Click to download the G502 HERO photo",
+                        )
                     };
                     draw_pango(
                         cr,

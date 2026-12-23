@@ -1,4 +1,4 @@
-//! Onglet Sensibilité (DPI) & Taux de rapport (libadwaita + piste losanges G HUB).
+//! Onglet Sensibilité (DPI) & Taux de rapport (libadwaita + piste losanges G HUB, bilingue FR / EN).
 use crate::{
     state::{SharedState, t},
     widgets::{DpiTrack, clear_box},
@@ -12,6 +12,8 @@ use std::{cell::RefCell, rc::Rc};
 pub struct SensitivityPage {
     pub root: gtk4::Box,
     track: DpiTrack,
+    legend_title: gtk4::Label,
+    legend_def: gtk4::Label,
     body: gtk4::Box,
     last_sig: Rc<RefCell<String>>,
 }
@@ -33,18 +35,18 @@ impl SensitivityPage {
         legend.set_margin_start(14);
         legend.set_margin_end(14);
         legend.set_margin_top(10);
-        let l_title = gtk4::Label::new(Some("Paliers DPI"));
-        l_title.add_css_class("heading");
-        l_title.set_hexpand(true);
-        l_title.set_xalign(0.0);
-        let l_def = gtk4::Label::new(Some("◆ Défaut"));
-        l_def.add_css_class("pill-badge");
-        l_def.add_css_class("pill-cyan");
+        let legend_title = gtk4::Label::new(Some("Paliers DPI"));
+        legend_title.add_css_class("heading");
+        legend_title.set_hexpand(true);
+        legend_title.set_xalign(0.0);
+        let legend_def = gtk4::Label::new(Some("◆ Défaut"));
+        legend_def.add_css_class("pill-badge");
+        legend_def.add_css_class("pill-cyan");
         let l_shf = gtk4::Label::new(Some("◆ Shift"));
         l_shf.add_css_class("pill-badge");
         l_shf.add_css_class("pill-amber");
-        legend.append(&l_title);
-        legend.append(&l_def);
+        legend.append(&legend_title);
+        legend.append(&legend_def);
         legend.append(&l_shf);
 
         track_card.append(&legend);
@@ -57,6 +59,8 @@ impl SensitivityPage {
         Self {
             root,
             track,
+            legend_title,
+            legend_def,
             body,
             last_sig: Rc::new(RefCell::new(String::new())),
         }
@@ -85,6 +89,10 @@ impl SensitivityPage {
             return;
         }
         *self.last_sig.borrow_mut() = sig;
+        self.legend_title
+            .set_text(t(lang, "Paliers DPI", "DPI Stages"));
+        self.legend_def
+            .set_text(t(lang, "◆ Défaut", "◆ Default"));
         clear_box(&self.body);
 
         let enabled: Vec<(usize, u16)> = dpis
@@ -141,9 +149,9 @@ impl SensitivityPage {
             let is_shf = idx == shf_idx;
 
             let row = adw::ActionRow::new();
-            row.set_title(&format!("Palier {}", ord + 1));
+            row.set_title(&format!("{} {}", t(lang, "Palier", "Stage"), ord + 1));
             if is_act {
-                row.set_subtitle("Actif maintenant");
+                row.set_subtitle(t(lang, "Actif maintenant", "Active now"));
             }
             row.set_activatable(true);
             {
@@ -155,12 +163,15 @@ impl SensitivityPage {
                 });
             }
 
-            // Bouton Défaut
-            let def_b = gtk4::ToggleButton::with_label("Déf");
+            let def_b = gtk4::ToggleButton::with_label(t(lang, "Déf", "Def"));
             def_b.set_active(is_def);
             def_b.set_valign(gtk4::Align::Center);
             def_b.add_css_class("flat");
-            def_b.set_tooltip_text(Some("Palier par défaut au démarrage"));
+            def_b.set_tooltip_text(Some(t(
+                lang,
+                "Palier par défaut au démarrage",
+                "Default stage on startup",
+            )));
             {
                 let s = state.clone();
                 let cb = on_change.clone();
@@ -177,12 +188,15 @@ impl SensitivityPage {
                 });
             }
 
-            // Bouton DPI Shift
             let shf_b = gtk4::ToggleButton::with_label("Shift");
             shf_b.set_active(is_shf);
             shf_b.set_valign(gtk4::Align::Center);
             shf_b.add_css_class("flat");
-            shf_b.set_tooltip_text(Some("Palier utilisé par le bouton DPI Shift (G6)"));
+            shf_b.set_tooltip_text(Some(t(
+                lang,
+                "Palier utilisé par le bouton DPI Shift (G6)",
+                "Stage used by the DPI Shift (G6) button",
+            )));
             {
                 let s = state.clone();
                 let cb = on_change.clone();
@@ -199,7 +213,6 @@ impl SensitivityPage {
                 });
             }
 
-            // SpinButton natif propre
             let adj = gtk4::Adjustment::new(
                 val as f64,
                 range[0] as f64,
@@ -239,7 +252,7 @@ impl SensitivityPage {
                 let del = gtk4::Button::from_icon_name("user-trash-symbolic");
                 del.add_css_class("flat");
                 del.set_valign(gtk4::Align::Center);
-                del.set_tooltip_text(Some("Supprimer ce palier"));
+                del.set_tooltip_text(Some(t(lang, "Supprimer ce palier", "Remove this stage")));
                 let s = state.clone();
                 let cb = on_change.clone();
                 del.connect_clicked(move |_| {
@@ -271,10 +284,12 @@ impl SensitivityPage {
 
         // ── Taux de rapport (Polling Rate) ──
         let rate_grp = adw::PreferencesGroup::new();
-        rate_grp.set_title("Taux de rapport USB");
-        rate_grp.set_description(Some(
+        rate_grp.set_title(t(lang, "Taux de rapport USB", "USB Polling Rate"));
+        rate_grp.set_description(Some(t(
+            lang,
             "Fréquence d'envoi de la position au PC (1000 Hz recommandé).",
-        ));
+            "How often the mouse reports position to your PC (1000 Hz recommended).",
+        )));
 
         let rate_box = gtk4::Box::new(gtk4::Orientation::Horizontal, 0);
         rate_box.add_css_class("linked");
