@@ -1,6 +1,6 @@
 [package]
 name = "g502-hub"
-version = "0.4.1"
+version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
 description = "Native Rust G502 HERO settings and background service"
