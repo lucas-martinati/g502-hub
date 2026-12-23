@@ -128,27 +128,37 @@ pub fn buttons() -> Vec<MouseButton> {
         MouseButton {
             index: 7, // G8 DPI + (contour exact du biseau supérieur gauche)
             outline: poly(&[
-                (163., 165.),
-                (145., 194.),
-                (128., 238.),
-                (112., 282.),
-                (102., 316.),
-                (157., 330.),
-                (161., 250.),
+                (164., 163.),
+                (149., 176.),
+                (131., 224.),
+                (111., 284.),
+                (101., 314.),
+                (158., 330.),
+                (162., 245.),
             ]),
             anchor: Pt::new(136., 278.),
             callout: left(305.),
         },
         MouseButton {
-            index: 6, // G7 DPI -
-            outline: poly(&[(87., 352.), (157., 335.), (154., 412.), (95., 405.)]),
-            anchor: Pt::new(128., 374.),
+            index: 6, // G7 DPI - (long biseau symétrique de G8 jusqu'à la pointe inférieure)
+            outline: poly(&[
+                (158., 336.),
+                (122., 346.),
+                (87., 357.),
+                (99., 388.),
+                (114., 428.),
+                (129., 472.),
+                (141., 510.),
+                (155., 502.),
+                (156., 420.),
+            ]),
+            anchor: Pt::new(134., 392.),
             callout: left(415.),
         },
         MouseButton {
             index: 5, // G6 DPI Shift (sniper)
-            outline: poly(&[(85., 400.), (100., 394.), (104., 434.), (92., 442.), (84., 436.)]),
-            anchor: Pt::new(94., 418.),
+            outline: poly(&[(85., 400.), (98., 395.), (102., 432.), (92., 440.), (84., 435.)]),
+            anchor: Pt::new(93., 418.),
             callout: left(525.),
         },
         MouseButton {
