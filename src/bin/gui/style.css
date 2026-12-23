@@ -1,0 +1,316 @@
+/* G502 Hub — Hybride Logitech G HUB × Libadwaita (GTK4) */
+
+:root {
+  --accent-bg-color: #00b8fc;
+  --accent-fg-color: #04121b;
+  --accent-color: #4ccbff;
+  --window-bg-color: #111318;
+  --window-fg-color: #eef1f6;
+  --view-bg-color: #111318;
+  --view-fg-color: #eef1f6;
+  --headerbar-bg-color: #151820;
+  --headerbar-fg-color: #eef1f6;
+  --headerbar-border-color: rgba(255, 255, 255, 0.06);
+  --headerbar-backdrop-color: #12151b;
+  --popover-bg-color: #191d26;
+  --dialog-bg-color: #161921;
+  --card-bg-color: rgba(255, 255, 255, 0.042);
+  --card-fg-color: #eef1f6;
+  --shade-color: rgba(0, 0, 0, 0.45);
+}
+
+/* Panneau inspecteur à gauche (aéré, subtil) */
+.inspector-pane {
+  background-color: #13161d;
+  border-right: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* Scène studio sombre pour la G502 HERO */
+.mouse-stage {
+  background-color: #0b0d11;
+}
+
+/* Pilules de barre supérieure */
+.header-pill {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-weight: 600;
+  font-size: 12.5px;
+  background-color: rgba(255, 255, 255, 0.055);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+}
+
+.header-pill:hover {
+  background-color: rgba(255, 255, 255, 0.095);
+}
+
+.dpi-badge {
+  border-radius: 999px;
+  padding: 4px 12px;
+  font-family: "JetBrains Mono", "Fira Code", monospace;
+  font-weight: 700;
+  font-size: 12px;
+  background-color: rgba(0, 184, 252, 0.12);
+  color: #5cd0ff;
+  border: 1px solid rgba(0, 184, 252, 0.28);
+}
+
+.dpi-badge:hover {
+  background-color: rgba(0, 184, 252, 0.2);
+}
+
+/* HUD flottant en bas de la scène souris */
+.stage-hud {
+  background-color: rgba(18, 21, 28, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  border-radius: 999px;
+  padding: 4px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+
+.hud-seg {
+  border-radius: 999px;
+  padding: 5px 14px;
+  font-size: 12px;
+  font-weight: 700;
+  background: transparent;
+  color: rgba(238, 241, 246, 0.65);
+}
+
+.hud-seg:hover {
+  color: #ffffff;
+  background-color: rgba(255, 255, 255, 0.06);
+}
+
+.hud-seg-active {
+  background-color: #00b8fc;
+  color: #04121b;
+}
+
+.hud-seg-active:hover {
+  background-color: #29c5ff;
+  color: #04121b;
+}
+
+.hud-seg-gshift {
+  background-color: #9b6bff;
+  color: #ffffff;
+}
+
+.hud-seg-gshift:hover {
+  background-color: #ae85ff;
+  color: #ffffff;
+}
+
+.hud-seg-amber {
+  background-color: rgba(245, 197, 66, 0.22);
+  color: #fde68a;
+  border: 1px solid rgba(245, 197, 66, 0.5);
+}
+
+/* Carte héros du bouton sélectionné */
+.selected-hero {
+  background: linear-gradient(135deg, rgba(0, 184, 252, 0.12), rgba(0, 184, 252, 0.03));
+  border: 1px solid rgba(0, 184, 252, 0.30);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+.selected-hero-gshift {
+  background: linear-gradient(135deg, rgba(155, 107, 255, 0.16), rgba(155, 107, 255, 0.04));
+  border: 1px solid rgba(155, 107, 255, 0.38);
+  border-radius: 12px;
+  padding: 12px 14px;
+}
+
+/* Touche clavier physique (Keycap) */
+.keycap {
+  background-color: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  border-bottom: 2px solid rgba(0, 0, 0, 0.55);
+  border-radius: 6px;
+  padding: 2px 8px;
+  font-family: "JetBrains Mono", "Fira Code", monospace;
+  font-size: 11.5px;
+  font-weight: 700;
+  color: #f4f6fa;
+}
+
+.drag-hint {
+  font-size: 11px;
+  color: rgba(238, 241, 246, 0.45);
+}
+
+/* Lignes d'assignation draggables */
+.assign-row {
+  border-radius: 8px;
+  padding: 6px 10px;
+}
+
+.assign-row-active {
+  background-color: rgba(0, 184, 252, 0.14);
+}
+
+.assign-row-gshift {
+  background-color: rgba(155, 107, 255, 0.18);
+}
+
+/* Cartes de mode (Macros & Effets) */
+.mode-card {
+  background-color: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 12px;
+  padding: 12px 14px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.mode-card:hover {
+  background-color: rgba(255, 255, 255, 0.075);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+
+.mode-card-active {
+  background-color: rgba(0, 184, 252, 0.13);
+  border: 1px solid rgba(0, 184, 252, 0.65);
+}
+
+/* Titre Macro sans bordure */
+entry.macro-title-entry {
+  background: transparent;
+  border: none;
+  border-bottom: 2px solid rgba(255, 255, 255, 0.1);
+  border-radius: 0;
+  box-shadow: none;
+  font-size: 22px;
+  font-weight: 800;
+  padding: 4px 2px;
+}
+
+entry.macro-title-entry:focus-within {
+  border-bottom-color: #00b8fc;
+}
+
+/* Timeline Macro G HUB */
+.timeline-surface {
+  background-color: #0d0f14;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  border-radius: 14px;
+  padding: 16px;
+}
+
+.timeline-recording {
+  background-color: rgba(224, 62, 82, 0.08);
+  border: 1px solid rgba(224, 62, 82, 0.65);
+}
+
+.macro-chip {
+  background-color: #1c212c;
+  border: 1px solid rgba(255, 255, 255, 0.13);
+  border-bottom: 3px solid #090b0f;
+  border-radius: 8px;
+  padding: 7px 12px;
+  font-family: "JetBrains Mono", "Fira Code", monospace;
+  font-size: 12px;
+  font-weight: 700;
+  color: #f0f3f8;
+}
+
+.macro-chip:hover {
+  background-color: #252b38;
+  border-color: rgba(255, 255, 255, 0.24);
+}
+
+.macro-chip-selected {
+  background-color: rgba(0, 184, 252, 0.2);
+  border-color: #00b8fc;
+  color: #ffffff;
+}
+
+.macro-chip-down {
+  border-bottom: 3px solid #00b8fc;
+}
+
+.macro-chip-up {
+  border-top: 2px solid rgba(255, 255, 255, 0.28);
+  color: rgba(238, 241, 246, 0.72);
+}
+
+.macro-chip-delay {
+  background-color: rgba(245, 197, 66, 0.10);
+  border: 1px solid rgba(245, 197, 66, 0.30);
+  border-radius: 999px;
+  padding: 5px 11px;
+  font-family: "JetBrains Mono", "Fira Code", monospace;
+  font-size: 11px;
+  font-weight: 700;
+  color: #f5c542;
+}
+
+.macro-chip-delay:hover {
+  background-color: rgba(245, 197, 66, 0.20);
+  border-color: #f5c542;
+}
+
+.macro-chip-text {
+  border-bottom: 3px solid #34d399;
+  color: #a7f3d0;
+}
+
+.macro-chip-mouse {
+  border-bottom: 3px solid #a78bfa;
+  color: #ddd6fe;
+}
+
+.macro-chip-media {
+  border-bottom: 3px solid #f472b6;
+  color: #fbcfe8;
+}
+
+/* Badges discrets */
+.pill-badge {
+  border-radius: 999px;
+  padding: 2px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: rgba(238, 241, 246, 0.8);
+}
+
+.pill-cyan {
+  background-color: rgba(0, 184, 252, 0.16);
+  color: #5cd0ff;
+}
+
+.pill-amber {
+  background-color: rgba(245, 197, 66, 0.16);
+  color: #f5c542;
+}
+
+.pill-green {
+  background-color: rgba(52, 211, 153, 0.16);
+  color: #6ee7b7;
+}
+
+/* Pastilles couleur rapides */
+.color-swatch {
+  border-radius: 999px;
+  min-width: 26px;
+  min-height: 26px;
+  padding: 0;
+  border: 2px solid rgba(255, 255, 255, 0.12);
+}
+
+.color-swatch:hover {
+  border-color: #ffffff;
+}
+
+.mono {
+  font-family: "JetBrains Mono", "Fira Code", monospace;
+}
+
+.caption-upper {
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.9px;
+  color: rgba(238, 241, 246, 0.5);
+}

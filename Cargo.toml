@@ -7,7 +7,7 @@ description = "Native Rust G502 HERO settings and background service"
 
 [features]
 default = ["gui"]
-gui = ["dep:eframe"]
+gui = ["dep:gtk4", "dep:libadwaita", "dep:pangocairo"]
 
 [dependencies]
 anyhow = "1"
@@ -18,7 +18,9 @@ zbus = "5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"] }
 rustfft = "6"
 x11rb = "0.13"
-eframe = { version = "0.33", default-features = false, features = ["glow", "x11", "wayland", "default_fonts"], optional = true }
+gtk4 = { version = "0.11", features = ["v4_14"], optional = true }
+libadwaita = { version = "0.9", features = ["v1_6"], optional = true }
+pangocairo = { version = "0.22", optional = true }
 
 [[bin]]
 name = "g502-hub"

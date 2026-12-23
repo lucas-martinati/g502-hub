@@ -87,7 +87,7 @@ pub fn fix_access() -> Result<String> {
 pub fn session_info() -> Vec<String> {
     vec![
         format!("G502 Hub {}", env!("CARGO_PKG_VERSION")),
-        "Native Rust · egui/eframe".into(),
+        "Native Rust · GTK4 + libadwaita".into(),
         format!(
             "Kernel {}",
             fs::read_to_string("/proc/sys/kernel/osrelease")
